@@ -18,10 +18,14 @@
   // WA_OWN_SPEND_FROM) draws down the first invoice; the day its $48,750 is used up, the next
   // invoice starts the following day and any overspend carries into it. Rule from Mark,
   // 2026-11-25: invoice 1 used up 11/11 ($49,119.75 Oct 1-Nov 11, $369.75 over); #1381 from 11/12.
+  // Rule from Mark, 2026-12-01: invoice #23 ($77,250 paid Nov 25 PT = $75,000 round + $2,250
+  // card fee) is a new AZ round. It starts the day after #1381 is used up, and any overspend
+  // carries into it. The card fee is not part of the round, so the total stays $75,000.
   const AGENCY_INVOICE_FROM = '2026-10-01';
   const AGENCY_INVOICES = [
     { label: 'Invoice 1', total: 75000 },
     { label: 'Invoice #1381', total: 75000 },
+    { label: 'Invoice #23', total: 75000 },
   ];
   // Every invoice's state as of `asOf` (YYYY-MM-DD): when it started, when it was used up, what
   // it has spent (including carry-over) and what's left. Invoices not started yet are omitted.

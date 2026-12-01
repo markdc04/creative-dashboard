@@ -88,11 +88,12 @@ function isLocked(ip) {
 function noteFailure(ip) { failures.set(ip, [...(failures.get(ip) || []), Date.now()]); }
 function clearFailures(ip) { failures.delete(ip); }
 
-// All Clients Overview allow-list (login usernames, comma-separated). Jeremiah ("jaypro";
-// jaypro@loudrmedia.com logs into the same account) and Mark. To add someone, add both their
-// username and their work email here, or set OVERVIEW_USERS on Render (which replaces this list).
-// Override with the OVERVIEW_USERS env var on Render. Sessions from before this field existed carry
-// no username, so an allowed user logs in once more to get access.
+// All Clients Overview allow-list, enforced in server.js on the page and on /overview-api.
+// Jeremiah ("jaypro"; jaypro@loudrmedia.com logs into the same account) and Mark. Kept as-is:
+// Jeremiah-only was the original rule, and Mark was added back on purpose so the page owner can
+// open it. To add someone, add both their username and their work email here, or set OVERVIEW_USERS
+// on Render (which replaces this list). Sessions from before this field existed carry no username,
+// so an allowed user logs in once more to get access.
 const OVERVIEW_USERS = (process.env.OVERVIEW_USERS || 'jaypro,jaypro@loudrmedia.com,mark,mark@loudrmedia.com').split(',').map(normalizeUsername).filter(Boolean);
 function canSeeOverview(session) { return !!(session && session.username && OVERVIEW_USERS.includes(session.username)); }
 

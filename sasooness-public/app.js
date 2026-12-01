@@ -135,7 +135,7 @@
   const PPL_INVOICE_AMOUNT = 21250;
   function invoiceBudget(inv) {
     const r = pplInvoiceRanges()[inv.invoiceNumber - 1];
-    const og = r ? state.leads.filter((l) => programOf(l) === 'ppl' && !isLpWa(l) && l.createdDate >= r.start && l.createdDate <= r.end).length : 0;
+    const og = r ? state.leads.filter((l) => programOfLead(l) === 'ppl' && !isLpWa(l) && l.createdDate >= r.start && l.createdDate <= r.end).length : 0;
     const leads = inv.leads.length + og;
     const revenue = PPL_PRICE_PER_LEAD * leads;
     return { leads, revenue, left: PPL_INVOICE_AMOUNT - revenue };
@@ -168,20 +168,21 @@
   const STATUS_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
   // Two buckets, not three: Agency is AZ (the Main Landing Page's own campaigns plus Lead Prosper
   // leads from the Walker Agency AZ campaign, combined) and PPL is Washington. Who counts as PPL
-  // lives in program.js: every Lead Prosper WA and OG WA lead, plus an LS045 lead with no WA
-  // intake whose case is in Washington. Agency carries both kinds of spend at once — its own
-  // Google/Meta campaigns
-  // (attributed by l.campaign, so only the Main-Landing-Page leads pick it up) and the Walker
-  // partner deduction (attributed by l.origin, so only the Lead Prosper AZ leads pick it up).
+  // lives in program.js. The lead count is the WA intake channel only. Signed cases also
+  // include an LS045 case in Washington that missed those tabs. Agency carries both kinds of
+  // spend at once — its own Google/Meta campaigns (attributed by l.campaign, so only the
+  // Main-Landing-Page leads pick it up) and the Walker partner deduction (attributed by
+  // l.origin, so only the Lead Prosper AZ leads pick it up).
   // PPL never has its own campaign spend, only the Walker deduction.
   const PROGRAMS = [
     { key: 'agency', label: 'Agency (AZ)', short: 'Agency' },
     { key: 'ppl', label: 'PPL (WA)', short: 'PPL' },
   ];
-  // sasooness-public/program.js. A Lead Prosper WA or OG WA channel is always PPL. An LS045
-  // lead with no WA channel is PPL when the case is in Washington. Needs marketingSource,
-  // state, and caseLocation on each lead from /sasooness-api/data.
-  const programOf = SasoonessProgram.programOf;
+  // sasooness-public/program.js. Leads: WA intake channel only. Signed: that channel, or
+  // LS045 when the case is in Washington. Needs marketingSource, state, and caseLocation
+  // on each lead from /sasooness-api/data.
+  const programOfLead = SasoonessProgram.programOfLead;
+  const programOfSigned = SasoonessProgram.programOfSigned;
   // Only Lead Prosper WA leads are bought per lead ($425 each, counted toward invoices).
   const isLpWa = (l) => l.channel === 'Lead Prosper WA';
   // Our own Google campaign for Washington ("W2 WA - Sasooness - 11 07 26"). A landing-page misroute
@@ -405,7 +406,7 @@
   // choices stay on screen to switch to instead of vanishing when one is picked.
   const campaignPlatform = () => new Map(state.campaignSpend.map((r) => [r.campaign, r.platform]));
 
-  function leadsFor(skip, ignoreDate) {
+  function leadsFor(skip, ignoreDate, basis) {
     const f = state.filters;
     const platformOf = f.platform && skip !== 'platform' ? campaignPlatform() : null;
     // An invoice quick filter takes exactly that invoice's Lead Prosper WA leads (by count, not
@@ -415,6 +416,10 @@
     // With the Signed filter on, the date range picks leads by Signed Up Date (same as the Signed
     // Cases tile), so every case signed in the range is listed even if it came in earlier.
     const signedView = f.status && skip !== 'status' && (f.status === SIGNED || f.status === 'Signed');
+    // Lead totals follow the intake channel. Signed totals follow programOfSigned, including
+    // when the Signed filter is on so those cases show in the table. basis 'lead' keeps the
+    // lead series on the channel even while that filter is active.
+    const programFn = (basis === 'signed' || (basis !== 'lead' && signedView)) ? programOfSigned : programOfLead;
     return state.leads.filter((l) => {
       if (signedView) { if (!ignoreDate && !inRange(l.signedUpDate)) return false; }
       else if (invLeads && isLpWa(l) && l.createdDate >= PPL_BUDGET_FROM) { if (!invLeads.has(l)) return false; }
@@ -426,7 +431,7 @@
         else if ((l.status || '(blank)') !== f.status) return false;
       }
       if (f.campaign && skip !== 'campaign' && (l.campaign || NO_CAMPAIGN) !== f.campaign) return false;
-      if (f.program && skip !== 'program' && programOf(l) !== f.program) return false;
+      if (f.program && skip !== 'program' && programFn(l) !== f.program) return false;
       if (f.reason && skip !== 'reason' && reasonOf(l) !== f.reason) return false;
       if (platformOf && platformOf.get(l.campaign) !== f.platform) return false;
       return true;
@@ -560,7 +565,7 @@
     // can still have signed inside it (and vice versa), so this is a separately date-filtered set
     // from `leads` above (which stays Created-Date-based for everything else: Total Leads,
     // Rejected, spend/budget windows).
-    const signed = leadsFor(undefined, true).filter((l) => isSignedCase(l) && inRange(l.signedUpDate)).length;
+    const signed = leadsFor(undefined, true, 'signed').filter((l) => isSignedCase(l) && inRange(l.signedUpDate)).length;
     const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
     const conversionRate = total > 0 ? (signed / total) * 100 : 0;
     const program = state.filters.program;
@@ -636,7 +641,7 @@
       const budgetTo = state.range.end || toISO(pacificToday());
       const combinedAgencySpend = (from, to) => {
         const own = azOwnSpendRows().filter((r) => r.date >= from && r.date <= to).reduce((a, r) => a + r.spend, 0);
-        const partner = partnerDeduction(state.leads.filter((l) => programOf(l) === 'agency' && l.createdDate >= from && l.createdDate <= to)).total;
+        const partner = partnerDeduction(state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate >= from && l.createdDate <= to)).total;
         return own + partner;
       };
       const spendSinceSept = combinedAgencySpend(AD_BUDGET_FROM, budgetTo);
@@ -980,8 +985,10 @@
       if (!byMonth.has(key)) byMonth.set(key, { leads: 0, cases: 0 });
       byMonth.get(key)[field]++;
     };
-    for (const l of leadsFor(null, true)) {
+    for (const l of leadsFor(null, true, 'lead')) {
       if (l.createdDate) bump(l.createdDate.slice(0, 7), 'leads');
+    }
+    for (const l of leadsFor(null, true, 'signed')) {
       if (isSignedCase(l) && l.signedUpDate) bump(l.signedUpDate.slice(0, 7), 'cases');
     }
     const months = [...byMonth.keys()].sort();
@@ -1167,10 +1174,10 @@
     // split per program.
     const signedLeads = leadsFor('program', true).filter((l) => isSignedCase(l) && inRange(l.signedUpDate));
     const signedGroups = new Map(PROGRAMS.map((p) => [p.key, []]));
-    for (const l of signedLeads) signedGroups.get(programOf(l)).push(l);
+    for (const l of signedLeads) signedGroups.get(programOfSigned(l)).push(l);
     const selected = state.filters.program;
     const groups = new Map(PROGRAMS.map((p) => [p.key, []]));
-    for (const l of leads) groups.get(programOf(l)).push(l);
+    for (const l of leads) groups.get(programOfLead(l)).push(l);
     const cls = (key, empty) => 'is-clickable' + (empty ? ' row-muted' : '') + (selected === key ? ' is-selected' : selected ? ' is-dim' : '');
     const line = (key, list) => {
       const signed = signedGroups.get(key).length;
@@ -1215,10 +1222,10 @@
   // the page's main date-range picker — same formulas as renderKpis, just parametrized by
   // win.start/win.end so two different periods can be computed side by side.
   function agencyFinancialsForWindow(win) {
-    const leads = state.leads.filter((l) => programOf(l) === 'agency' && l.createdDate >= win.start && l.createdDate <= win.end);
+    const leads = state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate >= win.start && l.createdDate <= win.end);
     const total = leads.length;
     // Signed by Signed Up Date within the window, not Created Date — same rule as renderKpis.
-    const signed = state.leads.filter((l) => programOf(l) === 'agency' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
+    const signed = state.leads.filter((l) => programOfSigned(l) === 'agency' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
     const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
     const ownSpend = azOwnSpendRows().filter((r) => r.date >= win.start && r.date <= win.end).reduce((a, r) => a + r.spend, 0);
     const partnerSpend = partnerDeduction(leads).total;
@@ -1229,7 +1236,7 @@
     const budgetTo = win.end;
     const combinedAgencySpend = (from, to) => {
       const own = azOwnSpendRows().filter((r) => r.date >= from && r.date <= to).reduce((a, r) => a + r.spend, 0);
-      const partner = partnerDeduction(state.leads.filter((l) => programOf(l) === 'agency' && l.createdDate >= from && l.createdDate <= to)).total;
+      const partner = partnerDeduction(state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate >= from && l.createdDate <= to)).total;
       return own + partner;
     };
     const adBudgetLeft = currentAgencyInvoice(budgetTo) ? currentAgencyInvoice(budgetTo).left : AD_BUDGET_TOTAL - combinedAgencySpend(AD_BUDGET_FROM, budgetTo);
@@ -1249,10 +1256,10 @@
     };
   }
   function pplFinancialsForWindow(win) {
-    const leads = state.leads.filter((l) => programOf(l) === 'ppl' && l.createdDate >= win.start && l.createdDate <= win.end);
+    const leads = state.leads.filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= win.start && l.createdDate <= win.end);
     const total = leads.length;
     // Signed by Signed Up Date within the window, not Created Date — same rule as renderKpis.
-    const signed = state.leads.filter((l) => programOf(l) === 'ppl' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
+    const signed = state.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
     const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
     // Same rule as renderKpis: the invoice being filled as of the window's end date.
     const replacementRate = pplCurrentInvoice(win.end).rate;
@@ -1324,7 +1331,7 @@
   function renderSegmentTabs() {
     const base = leadsFor('program');
     const counts = { og: 0, agency: 0, ppl: 0 };
-    for (const l of base) counts[programOf(l)]++;
+    for (const l of base) counts[programOfLead(l)]++;
     const sel = state.filters.program;
     const tab = (key, label, n) => '<button class="segment-tab' + (sel === key ? ' is-active' : '') + '" data-segment="' + key + '">' + escapeHtml(label) + '<span class="n">' + n.toLocaleString('en-US') + '</span></button>';
     $('#segment-tabs').innerHTML = PROGRAMS.map((p) => tab(p.key, p.label, counts[p.key])).join('');
@@ -1338,7 +1345,7 @@
     note.hidden = false;
     note.innerHTML = sel === 'agency'
       ? '<strong>Agency</strong> combines the Main Landing Page&rsquo;s own campaigns with Lead Prosper leads from the Walker Agency AZ campaign &mdash; both are the AZ side of the business. The spend chart and campaign table below cover the Main Landing Page only; Lead Prosper AZ leads have no campaign of their own, only Sasooness&rsquo;s share of Walker&rsquo;s shared spend (see below).'
-      : '<strong>PPL</strong> means the Pay Per Lead model for Washington. Every Lead Prosper WA and OG WA lead is included. An LS045 lead that missed those tabs counts when the case is in Washington. Ad spend here is Sasooness’s share of Walker’s shared campaign, not our own ad account.';
+      : '<strong>PPL</strong> means the Pay Per Lead model for Washington. The lead total is every Lead Prosper WA and OG WA lead. Signed cases also include an LS045 case in Washington that missed those tabs. Ad spend here is Sasooness’s share of Walker’s shared campaign, not our own ad account.';
   }
 
   // ================= lead details table (secondary) =================
@@ -1347,7 +1354,7 @@
     const counts = { Signed: 0, Rejected: 0, Reviewing: 0 };
     for (const l of base) counts[statusBucket(l)]++;
     // Signed counts by Signed Up Date in the range, matching the Signed Cases tile.
-    counts.Signed = leadsFor('status', true).filter((l) => isSignedCase(l) && inRange(l.signedUpDate)).length;
+    counts.Signed = leadsFor('status', true, 'signed').filter((l) => isSignedCase(l) && inRange(l.signedUpDate)).length;
     const sf = state.filters.status;
     const chips = ['<button class="chip' + (!sf ? ' is-active' : '') + '" data-status="">All<span class="n">' + base.length + '</span></button>']
       .concat(['Signed', 'Rejected', 'Reviewing'].map((b) =>

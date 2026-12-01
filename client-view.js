@@ -1,5 +1,5 @@
 const { toISODate } = require('./csv-utils');
-const { programOf: sasoonessProgramOf } = require('./sasooness-public/program');
+const { programOfSigned: sasoonessProgramOf } = require('./sasooness-public/program');
 
 // What a `role: 'client'` session gets back from a client dashboard's data API, instead of the
 // full internal payload an admin/creative session gets from the same endpoint. Deliberately
@@ -74,7 +74,7 @@ function sasoonessFinancials(data) {
 // Sasooness's client view, built only from their own workbook: the lead list from the Lead
 // Tracker tab (one row per lead, as the sheet has it) and every tile number from the 2026 tab's
 // weekly rows, so what the client sees matches the sheet they already read. Tracker rows have
-// no intake channel, so programOf's LS045 path applies: a Washington case location counts as
+// no intake channel, so this uses the signed rule: an LS045 case in Washington counts as
 // PPL, and a non-WA case location (Rowland Hazard Keith, CA/CA) stays Agency here even though
 // the internal dashboard keeps him in PPL via the Lead Prosper WA tab. Weekly tile numbers
 // still come from the 2026 tab, not from this split.

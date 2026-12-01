@@ -5,7 +5,6 @@
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, num, toISODate, phone10 } = require('./csv-utils');
 const { metaDailyFor, metaCampaignDailyFor, metaAdCampaignsFor } = require('./meta-spend');
-const { programOf } = require('./sasooness-public/program');
 
 // Intake workbook — one tab per lead source:
 //   OG              leads from the main landing page (the paid-ad campaigns)
@@ -53,12 +52,12 @@ const WALKER_STATE_TABS = ['Sasoones AZ', 'Sasoones WA'];
 // Loose on purpose: the same client is spelled "Sasooness" and "Sassooness" across campaigns.
 const CAMPAIGN_PATTERN = /sas+oo?n/i;
 
-// CRM marketing-source codes that identify a lead source when the lead never matched an intake
-// tab. Every lead on the OG intake tab carries LS004, so a CRM-only LS004 lead is still OG.
-// LS045 is the Washington source, so a CRM-only WA lead (no intake row) is OG WA. The
-// assignment below skips LS045 rows that programOf() would not call PPL — a California CRM
-// row must not be stamped OG WA, or it would be indistinguishable from a real OG WA intake.
-const SOURCE_CODES = { LS004: 'OG', LS045: 'OG WA' };
+// CRM marketing-source code for a lead that never matched an intake tab. Every lead on the
+// OG intake tab carries LS004, so a CRM-only LS004 lead is still OG. LS045 is the Washington
+// source, but it does not get an OG WA channel: that channel is the intake tab, and the WA
+// lead count is those tabs only. A CRM-only LS045 case in Washington is a WA signed case
+// (see programOfSigned) and stays an Agency lead.
+const SOURCE_CODES = { LS004: 'OG' };
 
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
@@ -190,13 +189,7 @@ function mergeLeads(intakeSets, rowsB) {
   for (const l of leads) {
     if (l.channel) continue;
     const mapped = SOURCE_CODES[String(l.marketingSource || '').trim().toUpperCase()];
-    if (!mapped) continue;
-    // Give a CRM-only LS045 lead the OG WA channel only when programOf() already calls it
-    // PPL (the case is in Washington). A State=CA / blank case location row stays
-    // unchannelled. Patrick Taylor Lee, Cloud George Joseph Duran, and Robert M Plank get
-    // the channel. Kycek already has the OG channel, so this loop leaves him alone.
-    if (mapped === 'OG WA' && programOf(l) !== 'ppl') continue;
-    l.channel = mapped;
+    if (mapped) l.channel = mapped;
   }
   return leads;
 }
@@ -532,7 +525,7 @@ function getData() {
     }
     return {
       ...l, status: dropped ? 'Dropped' : l.status, campaign,
-      // programOf() in the dashboard reads these. They ride along on `l` from the CRM row;
+      // programOfSigned() in the dashboard reads these. They ride along on `l` from the CRM row;
       // named here so a later edit doesn't drop them from the payload.
       marketingSource: l.marketingSource || '',
       state: l.state || '',

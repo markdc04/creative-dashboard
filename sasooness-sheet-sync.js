@@ -8,7 +8,7 @@
 // calendar-schedule-dependent and date-range-sensitive in a way that doesn't map cleanly onto a
 // single always-current snapshot; the live dashboard remains the source of truth for that.
 const { writeSheetTab, upsertLineChart, setBasicFilter, boldRows } = require('./sheet-writer');
-const { programOf } = require('./sasooness-public/program');
+const { programOfLead, programOfSigned } = require('./sasooness-public/program');
 
 const SPREADSHEET_ID = '1PCSysjKer16YHJOvLMiG8flEu4ymVjja0dxFHEYB0J0';
 const SHEET_IDS = {
@@ -26,7 +26,8 @@ const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 // live Lead Tracker sheet, 2026-11-04).
 function isSignedStatus(s) { return /^(signed|retained|active client)$/i.test((s || '').trim()); }
 function isSignedCase(l) { return isSignedStatus(l.status); }
-// Same rule as SasoonessProgram.programOf (sasooness-public/program.js), which the dashboard uses.
+// Lead membership is programOfLead (the WA intake channel). Signed cases in the summary use
+// programOfSigned, so an LS045 Washington case that missed those tabs still counts as signed.
 function money(n) { return '$' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function pct(n) { return (Math.round(n * 10) / 10) + '%'; }
 
@@ -52,7 +53,9 @@ function partnerDeduction(leads, walker) {
 
 function buildSummaryRows(leads, program, data) {
   const total = leads.length;
-  const signed = leads.filter(isSignedCase).length;
+  // Signed follows programOfSigned across every lead, not only this program's lead list,
+  // so the PPL summary is 12 signed cases over the 109 WA-tab leads.
+  const signed = (data.leads || leads).filter((l) => programOfSigned(l) === program && isSignedCase(l)).length;
   const rejected = leads.filter((l) => /rejected/i.test(l.status || '')).length;
   const conversionRate = total > 0 ? (signed / total) * 100 : 0;
   const rows = [['Metric', 'Value', 'Detail']];
@@ -190,8 +193,8 @@ async function syncSasoonessSheet(data) {
   if (inFlight) return inFlight;
   lastSyncAt = Date.now();
   inFlight = (async () => {
-    const pplLeads = data.leads.filter((l) => programOf(l) === 'ppl');
-    const agencyLeads = data.leads.filter((l) => programOf(l) === 'agency');
+    const pplLeads = data.leads.filter((l) => programOfLead(l) === 'ppl');
+    const agencyLeads = data.leads.filter((l) => programOfLead(l) === 'agency');
     await Promise.all([
       writeSheetTab(SPREADSHEET_ID, 'PPL Summary', buildSummaryRows(pplLeads, 'ppl', data)),
       writeSheetTab(SPREADSHEET_ID, 'Agency Summary', buildSummaryRows(agencyLeads, 'agency', data)),

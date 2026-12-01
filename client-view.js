@@ -1,4 +1,5 @@
 const { toISODate } = require('./csv-utils');
+const { programOf: sasoonessProgramOf } = require('./sasooness-public/program');
 
 // What a `role: 'client'` session gets back from a client dashboard's data API, instead of the
 // full internal payload an admin/creative session gets from the same endpoint. Deliberately
@@ -72,8 +73,10 @@ function sasoonessFinancials(data) {
 
 // Sasooness's client view, built only from their own workbook: the lead list from the Lead
 // Tracker tab (one row per lead, as the sheet has it) and every tile number from the 2026 tab's
-// weekly rows, so what the client sees matches the sheet they already read. LS045 is the WA
-// pay-per-lead marketing source; everything else on Lead Tracker is the AZ side (Agency).
+// weekly rows, so what the client sees matches the sheet they already read. The lead's program
+// is the same PPL rule as the internal dashboard (LS045, unless the case location is another
+// state — the tracker rows have no intake channel). Weekly tile numbers still come from the
+// 2026 tab, not from this split.
 function sasoonessClientData(sheet) {
   const leads = (sheet.trackerRows || [])
     .filter((r) => (r['Full Name'] || r['Email'] || r['Mobile Phone'] || '').trim())
@@ -82,7 +85,12 @@ function sasoonessClientData(sheet) {
       return {
         name: (r['Full Name'] || '').trim(), date: toISODate(r['Created Date']),
         status: isSignedStatus(status) ? 'Signed' : status,
-        program: (r['Marketing Source'] || '').trim().toUpperCase() === 'LS045' ? 'ppl' : 'agency',
+        program: sasoonessProgramOf({
+          channel: '',
+          marketingSource: r['Marketing Source'],
+          state: r['State'],
+          caseLocation: r['State  Case Location'] || r['State Case Location'] || '',
+        }),
         reason: status.toLowerCase().includes('reject') ? ((r['SubStatus'] || '').trim() || '(no reason given)') : '',
       };
     });

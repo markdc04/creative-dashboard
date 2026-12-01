@@ -8,6 +8,7 @@
 // calendar-schedule-dependent and date-range-sensitive in a way that doesn't map cleanly onto a
 // single always-current snapshot; the live dashboard remains the source of truth for that.
 const { writeSheetTab, upsertLineChart, setBasicFilter, boldRows } = require('./sheet-writer');
+const { programOf } = require('./sasooness-public/program');
 
 const SPREADSHEET_ID = '1PCSysjKer16YHJOvLMiG8flEu4ymVjja0dxFHEYB0J0';
 const SHEET_IDS = {
@@ -25,9 +26,7 @@ const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 // live Lead Tracker sheet, 2026-11-04).
 function isSignedStatus(s) { return /^(signed|retained|active client)$/i.test((s || '').trim()); }
 function isSignedCase(l) { return isSignedStatus(l.status); }
-// Same rule as programOf() in sasooness-public/app.js: only Lead Prosper WA is the PPL program —
-// OG and Lead Prosper AZ are both Agency.
-function programOf(l) { return l.channel === 'Lead Prosper WA' ? 'ppl' : 'agency'; }
+// Same rule as SasoonessProgram.programOf (sasooness-public/program.js), which the dashboard uses.
 function money(n) { return '$' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 function pct(n) { return (Math.round(n * 10) / 10) + '%'; }
 

@@ -5,6 +5,7 @@
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, num, toISODate, phone10 } = require('./csv-utils');
 const { metaDailyFor, metaCampaignDailyFor, metaAdCampaignsFor } = require('./meta-spend');
+const { programOf } = require('./sasooness-public/program');
 
 // Intake workbook — one tab per lead source:
 //   OG              leads from the main landing page (the paid-ad campaigns)
@@ -52,9 +53,12 @@ const WALKER_STATE_TABS = ['Sasoones AZ', 'Sasoones WA'];
 // Loose on purpose: the same client is spelled "Sasooness" and "Sassooness" across campaigns.
 const CAMPAIGN_PATTERN = /sas+oo?n/i;
 
-// CRM marketing-source codes that identify a lead source. Every lead on the OG intake tab carries
-// LS004 in the CRM, so a CRM lead with that code but no intake-tab match is still an OG lead.
-const SOURCE_CODES = { LS004: 'OG' };
+// CRM marketing-source codes that identify a lead source when the lead never matched an intake
+// tab. Every lead on the OG intake tab carries LS004, so a CRM-only LS004 lead is still OG.
+// LS045 is the Washington source, so a CRM-only WA lead (no intake row) is OG WA. The
+// assignment below skips LS045 rows that programOf() would not call PPL — a California CRM
+// row must not be stamped OG WA, or it would be indistinguishable from a real OG WA intake.
+const SOURCE_CODES = { LS004: 'OG', LS045: 'OG WA' };
 
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
@@ -120,6 +124,11 @@ function mergeLeads(intakeSets, rowsB) {
     if (!keep.phone) keep.phone = other.phone;
     if (!keep.name || keep.name.toLowerCase() === 'no name') keep.name = other.name;
     if (!keep.email) keep.email = other.email;
+    // The dashboard decides PPL vs Agency from these. The kept row is usually the CRM one
+    // and already has them; if it doesn't, the other CRM row's values still have to survive.
+    if (!keep.marketingSource) keep.marketingSource = other.marketingSource;
+    if (!keep.state) keep.state = other.state;
+    if (!keep.caseLocation) keep.caseLocation = other.caseLocation;
     for (const e of keep.emails) byEmail.set(e, keep);
     const kp = phone10(keep.phone); if (kp) byPhone.set(kp, keep);
     if (phone) byPhone.set(phone, keep);
@@ -178,7 +187,17 @@ function mergeLeads(intakeSets, rowsB) {
     }
   }
   const leads = people;
-  for (const l of leads) if (!l.channel && SOURCE_CODES[l.marketingSource]) l.channel = SOURCE_CODES[l.marketingSource];
+  for (const l of leads) {
+    if (l.channel) continue;
+    const mapped = SOURCE_CODES[String(l.marketingSource || '').trim().toUpperCase()];
+    if (!mapped) continue;
+    // Give a CRM-only LS045 lead the OG WA channel only when it is actually a WA case.
+    // programOf() is called before the channel is set, so a State=CA / blank case location
+    // row stays unchannelled and Agency. Patrick Taylor Lee (case location WA) and Cloud
+    // George Joseph Duran (State and case location WA) do get the channel.
+    if (mapped === 'OG WA' && programOf(l) !== 'ppl') continue;
+    l.channel = mapped;
+  }
   return leads;
 }
 
@@ -513,6 +532,11 @@ function getData() {
     }
     return {
       ...l, status: dropped ? 'Dropped' : l.status, campaign,
+      // programOf() in the dashboard reads these. They ride along on `l` from the CRM row;
+      // named here so a later edit doesn't drop them from the payload.
+      marketingSource: l.marketingSource || '',
+      state: l.state || '',
+      caseLocation: l.caseLocation || '',
       origin: partner ? walkerOrigin({ emails, email: l.email, phone: l.phone, createdDate: l.createdDate }, wByEmail, wByPhone) : ogOrigin(tags, campaign),
     };
   });

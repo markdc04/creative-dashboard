@@ -76,13 +76,15 @@
     const reason = reasonOf(l).toLowerCase();
     return reason.includes('out of state') || reason.includes('valid phone');
   }
-  // Splits every PPL lead since PPL_BUDGET_FROM (only those received on or before asOf, when
-  // given), in received order, into invoices of PPL_INVOICE_TARGETS size each. The last entry is
-  // the invoice being filled as of that date; one that fills exactly stays last until the next
+  // Splits every WA intake lead since PPL_BUDGET_FROM (Lead Prosper WA and OG WA — the same
+  // 109 the PPL lead total counts), in received order, into invoices of PPL_INVOICE_TARGETS
+  // size each. OG WA leads start 11/13, after the Lead Prosper tab's last row on 11/12, so
+  // counting only Lead Prosper WA left invoice 2 stuck at 16/50. The last entry is the
+  // invoice being filled as of that date; one that fills exactly stays last until the next
   // lead arrives.
   function pplInvoices(asOf) {
     const pplLeads = state.leads
-      .filter((l) => isLpWa(l) && l.createdDate >= PPL_BUDGET_FROM && (!asOf || l.createdDate <= asOf))
+      .filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= PPL_BUDGET_FROM && (!asOf || l.createdDate <= asOf))
       .sort((a, b) => (a.createdDate || '').localeCompare(b.createdDate || ''));
     const invoices = [];
     let consumed = 0;
@@ -130,13 +132,11 @@
     sel.value = opt ? state.range.key : 'custom';
   }
 
-  // Sasooness is invoiced $21,250 per Washington invoice. Each invoice's budget is drawn by its
-  // revenue — $425 × every WA lead in it (its Lead Prosper leads plus OG WA leads dated inside it).
+  // Sasooness is invoiced $21,250 per Washington invoice. Each invoice's budget is drawn by
+  // $425 × the leads in that invoice's bucket (Lead Prosper WA and OG WA, 50 per invoice).
   const PPL_INVOICE_AMOUNT = 21250;
   function invoiceBudget(inv) {
-    const r = pplInvoiceRanges()[inv.invoiceNumber - 1];
-    const og = r ? state.leads.filter((l) => programOfLead(l) === 'ppl' && !isLpWa(l) && l.createdDate >= r.start && l.createdDate <= r.end).length : 0;
-    const leads = inv.leads.length + og;
+    const leads = inv.leads.length;
     const revenue = PPL_PRICE_PER_LEAD * leads;
     return { leads, revenue, left: PPL_INVOICE_AMOUNT - revenue };
   }
@@ -409,8 +409,8 @@
   function leadsFor(skip, ignoreDate, basis) {
     const f = state.filters;
     const platformOf = f.platform && skip !== 'platform' ? campaignPlatform() : null;
-    // An invoice quick filter takes exactly that invoice's Lead Prosper WA leads (by count, not
-    // date), so the invoice's last day doesn't pull in leads that belong to the next invoice.
+    // An invoice quick filter takes exactly that invoice's WA leads (by count, not date), so
+    // the invoice's last day doesn't pull in leads that belong to the next invoice.
     const inv = !ignoreDate ? selectedInvoice() : null;
     const invLeads = inv ? new Set(inv.leads) : null;
     // With the Signed filter on, the date range picks leads by Signed Up Date (same as the Signed
@@ -422,7 +422,7 @@
     const programFn = (basis === 'signed' || (basis !== 'lead' && signedView)) ? programOfSigned : programOfLead;
     return state.leads.filter((l) => {
       if (signedView) { if (!ignoreDate && !inRange(l.signedUpDate)) return false; }
-      else if (invLeads && isLpWa(l) && l.createdDate >= PPL_BUDGET_FROM) { if (!invLeads.has(l)) return false; }
+      else if (invLeads && programOfLead(l) === 'ppl' && l.createdDate >= PPL_BUDGET_FROM) { if (!invLeads.has(l)) return false; }
       else if (!ignoreDate && !inRange(l.createdDate)) return false;
       if (f.status && skip !== 'status') {
         if (f.status === SIGNED || f.status === 'Signed') { if (!isSignedCase(l)) return false; }

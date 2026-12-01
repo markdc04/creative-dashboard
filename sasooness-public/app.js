@@ -97,27 +97,54 @@
     }
     return invoices;
   }
-  // Each invoice's date range for the quick filters: invoice 1 starts on PPL_BUDGET_FROM, each
-  // later one the day after the previous invoice's last lead; a full invoice ends on its last lead,
-  // the one still filling runs through today.
+  // Each invoice's date range for the quick filters. The window is that invoice's own
+  // leads: the first lead's day through the last lead's day. A shared boundary day (invoice 1
+  // and 2 both have leads on 11/08; invoice 2 and 3 both have leads on 11/25) stays in both
+  // labels. Ad spend on that day is not given to both — see waOwnShare. The list is every
+  // invoice pplInvoices() has built, including one that is still filling, and grows when a
+  // new block of 50 starts.
   function pplInvoiceRanges() {
     const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
     const md = (iso) => Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8, 10));
     let start = PPL_BUDGET_FROM;
     return pplInvoices().filter((inv) => inv.leads.length).map((inv) => {
       const filling = inv.leads.length < inv.target;
-      const end = filling ? toISO(pacificToday()) : inv.leads[inv.leads.length - 1].createdDate;
-      const r = { key: 'inv' + inv.invoiceNumber, start, end, label: ordinal(inv.invoiceNumber) + ' invoice (' + md(start) + ' – ' + (filling ? 'now' : md(end)) + ')' };
+      const firstLead = inv.leads[0].createdDate;
+      const lastLead = inv.leads[inv.leads.length - 1].createdDate;
+      const end = lastLead;
+      const r = {
+        key: 'inv' + inv.invoiceNumber, start: firstLead, end, filling,
+        label: ordinal(inv.invoiceNumber) + ' invoice (' + md(firstLead) + ' – ' + md(lastLead) + (filling ? ', filling' : '') + ')',
+      };
       // The next invoice starts the day after — or that same day, when leads past this invoice's
       // target came in on its last day.
       const next = pplInvoices()[inv.invoiceNumber];
-      const dayAfter = toISO(addDays(new Date(end + 'T00:00:00'), 1));
+      const dayAfter = toISO(addDays(new Date(lastLead + 'T00:00:00'), 1));
       const nextFirst = next && next.leads.length ? next.leads[0].createdDate : null;
       start = nextFirst && nextFirst < dayAfter ? nextFirst : dayAfter;
       return r;
     });
   }
-  // The invoice quick filters only appear on the PPL (WA) tab, as their own group in the dropdown.
+  // How many of each invoice's leads arrived on each day. Spend is stored per day, with no
+  // time of day, so a day that two invoices share is split by that day's lead counts
+  // (3 of the 5 leads on 11/25 stay with invoice 2, 2 go to invoice 3). A day with spend
+  // and no leads is not billed to an earlier invoice.
+  function invoiceLeadsByDate() {
+    const byDate = new Map();
+    for (const inv of pplInvoices()) {
+      for (const l of inv.leads) {
+        if (!l.createdDate) continue;
+        let row = byDate.get(l.createdDate);
+        if (!row) { row = { total: 0, byInv: new Map() }; byDate.set(l.createdDate, row); }
+        row.total++;
+        row.byInv.set(inv.invoiceNumber, (row.byInv.get(inv.invoiceNumber) || 0) + 1);
+      }
+    }
+    return byDate;
+  }
+  // The invoice quick filters only appear on the PPL (WA) tab. They sit at the top of the
+  // dropdown, one option per invoice, and are rebuilt on every render so a newly opened
+  // invoice shows up without a reload.
   function syncInvoiceOptions() {
     const sel = $('#quick-range');
     let group = sel.querySelector('optgroup[data-invoices]');
@@ -125,7 +152,10 @@
       if (group) group.remove();
       if (/^inv\d+$/.test(state.range.key)) state.range.key = 'custom';
     } else {
-      if (!group) { group = document.createElement('optgroup'); group.label = 'PPL (WA) invoices'; group.dataset.invoices = '1'; sel.appendChild(group); }
+      if (!group) { group = document.createElement('optgroup'); group.label = 'PPL (WA) invoices'; group.dataset.invoices = '1'; }
+      const anchor = sel.querySelector('option[value="all"]');
+      if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
+      else sel.appendChild(group);
       group.innerHTML = pplInvoiceRanges().map((r) => '<option value="' + r.key + '">' + escapeHtml(r.label) + '</option>').join('');
     }
     const opt = sel.querySelector('option[value="' + state.range.key + '"]');
@@ -441,14 +471,28 @@
   function spendFor(skip) {
     const f = state.filters;
     // Our own ad spend splits by program: the W2 WA campaign from 11/13 on is PPL (WA); everything
-    // else is Agency (AZ).
+    // else is Agency (AZ). An invoice filter does not take the whole inclusive date range:
+    // invoice 2 and invoice 3 both contain 11/25, and that day's spend is split by how many
+    // of the day's leads each invoice holds. Walker's deduction is already per lead, so it
+    // does not need the same split.
     const ppl = f.program === 'ppl' && skip !== 'program';
+    const inv = ppl ? selectedInvoice() : null;
+    const counts = inv ? invoiceLeadsByDate() : null;
+    const shareOf = (date) => {
+      const row = counts.get(date);
+      if (!row || !row.total) return 0;
+      return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
+    };
     return state.campaignSpend.filter((r) => {
       if (isWaOwnSpend(r) !== ppl) return false;
-      if (!inRange(r.date)) return false;
       if (f.campaign && skip !== 'campaign' && r.campaign !== f.campaign) return false;
       if (f.platform && skip !== 'platform' && r.platform !== f.platform) return false;
-      return true;
+      if (inv && isWaOwnSpend(r)) return shareOf(r.date) > 0;
+      return inRange(r.date);
+    }).map((r) => {
+      if (!inv || !isWaOwnSpend(r)) return r;
+      const share = shareOf(r.date);
+      return share === 1 ? r : { ...r, spend: r.spend * share };
     });
   }
 

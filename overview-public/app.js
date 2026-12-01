@@ -2,168 +2,290 @@
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = (n) => (n < 0 ? '-$' : '$') + Math.round(Math.abs(n)).toLocaleString('en-US');
-  const money2 = (n) => (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const moneyExact = (n) => (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (n) => (n * 100).toFixed(1) + '%';
+  const pctWhole = (n) => Math.round(n * 100) + '%';
   const int = (n) => Math.round(n).toLocaleString('en-US');
   const shortDate = (iso) => (iso ? Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8, 10)) : '');
   const longDate = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const ptTime = (iso) => (iso ? new Date(iso).toLocaleString('en-US', { timeZone: 'America/Los_Angeles', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' }) + ' PT' : '');
+  const ptClock = (iso) => (iso ? new Date(iso).toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }) : '');
   const cls = (c) => (c ? 'c-' + c : '');
-  // The one style for anything missing or not applicable: grey "No data", reason on hover.
-  const nd = (why) => '<span class="c-grey ov-nd" title="' + esc(why || 'No data') + '">No data</span>';
+  const nd = (why) => '<span class="ov-nd" title="' + esc(why || 'No data') + '">No data</span>';
+  const dash = (why) => '<span class="ov-muted" title="' + esc(why || '') + '">—</span>';
+
+  const WORD = { green: 'On Track', orange: 'At Risk', red: 'Off Track', grey: 'No data' };
+  const PERIOD_KEYS = ['yesterday', 'wtd', 'mtd'];
 
   let data = null;
-  let period = 'mtd';
-  const details = []; // click-through specs, indexed by data-d
+  let statusFilter = null;
+  const details = [];
 
-  function clickable(text, spec, extraCls) {
+  function clickable(text, spec, extraCls, title) {
     details.push(spec);
-    return '<span class="ov-click ' + (extraCls || '') + '" data-d="' + (details.length - 1) + '" title="Click for detail">' + text + '</span>';
+    return '<span class="ov-click ' + (extraCls || '') + '" data-d="' + (details.length - 1) + '" title="' + esc(title || 'Show the rows behind this number') + '">' + text + '</span>';
   }
-  const P = () => data.periods[period];
+  const M = () => data.periods.mtd;
   const rangeText = (p) => (p.start === p.end ? longDate(p.start) : longDate(p.start) + ' – ' + longDate(p.end)) + ', ' + p.end.slice(0, 4);
-  const rowsSpec = (title, filt) => ({ kind: 'rows', title: title + ' · ' + rangeText(P()), start: P().start, end: P().end, ...filt });
+  const rowsSpec = (period, title, filt) => {
+    const p = data.periods[period];
+    return { kind: 'rows', title: title + ' · ' + rangeText(p), start: p.start, end: p.end, ...filt };
+  };
   const fullName = (c) => c.name + (c.line ? ' · ' + c.line : '');
-  const WORD = { green: 'On Track', orange: 'At Risk', red: 'Off Track', grey: 'No data' };
-  let statusFilter = null; // table filter set from the Client status tile
-  let multiState = new Set(); // buyers (by name) with rows in more than one state
-  // "View details >" link under a tile; opens the same detail as clicking its number.
-  const viewLink = (spec) => '<div class="ov-view">' + clickable('View details &rsaquo;', spec) + '</div>';
+  const band = () => data.settings.orangeBand;
+  const profitTone = (t, hasData) => {
+    if (!hasData) return 'grey';
+    if (t.profit < 0) return 'red';
+    if (t.margin == null || band() == null) return 'grey';
+    return t.margin < band() ? 'orange' : 'green';
+  };
+  const periodLabel = (key) => {
+    const p = data.periods[key];
+    if (key === 'yesterday') return p.end === data.yesterday ? 'Yesterday' : shortDate(p.end);
+    if (key === 'wtd') return 'WTD';
+    return 'MTD';
+  };
+  const periodHint = (key) => {
+    const p = data.periods[key];
+    if (key === 'wtd') return 'Monday ' + shortDate(p.start) + ' through ' + shortDate(p.end);
+    if (key === 'mtd') return longDate(p.start) + ' – ' + longDate(p.end);
+    return longDate(p.end);
+  };
 
-  // ---------------------------------------------------------------- tiles
-  // Layout: the Profit card spans the full first row (4 metric tiles on one line, state chips in an
-  // aligned grid below); Margin, Client status, Data freshness and the agency balance share row 2.
-  function renderTiles() {
-    const p = P();
-    const split = [
-      ['Walker PPL', p.walkerPpl, { group: 'walkerPpl' }], ['Walker Agency fee', p.walkerAgency, { group: 'walkerAgency' }],
-      ['Non-Walker clients', p.other, { group: 'other' }], ['Total', p.total, {}],
-    ].map(([k, t, f]) => '<div class="ov-metric' + (k === 'Total' ? ' is-total' : '') + '"><div class="ov-k">' + k + '</div><div class="ov-v ' + (t.profit < 0 ? 'c-red' : '') + '">' +
-      clickable(money(t.profit), rowsSpec(k + ' profit', f)) + '</div></div>').join('');
-    const chips = p.byState.map((s) => '<div class="ov-chip"><span class="ov-chip-k">' + esc(shortState(s)) + '</span>' +
-      clickable('<b class="' + (s.profit < 0 ? 'c-red' : '') + '">' + money(s.profit) + '</b>', rowsSpec(s.label + ' profit', { states: [s.state] })) + '</div>').join('');
-    const profitTile = '<div class="ov-tile ov-profit"><div class="ov-tile-head"><div class="ov-tile-label">Profit · ' + esc(p.label) + '</div>' + viewLink(rowsSpec('Profit · all clients', {})) + '</div>' +
-      '<div class="ov-split">' + split + '</div><div class="ov-states">' + chips + '</div>' +
-      '<div class="ov-sub">By state: the table’s state subtotals, which add up to the total.</div></div>';
+  function figure(period, bucket, label, filt) {
+    const p = data.periods[period];
+    if (!p.hasData) return nd('No rows in raw_current for ' + periodLabel(period).toLowerCase());
+    const tone = profitTone(bucket, true);
+    const shown = money(bucket.profit);
+    return clickable(shown, rowsSpec(period, label, filt), cls(tone === 'grey' ? '' : tone), moneyExact(bucket.profit));
+  }
 
-    const t = p.total;
-    const marginTile = '<div class="ov-tile"><div class="ov-tile-label">Margin · ' + esc(p.label) + '</div><div class="ov-big ' + (t.profit < 0 ? 'c-red' : '') + '">' +
-      (t.margin == null ? nd('No revenue in this range') : clickable(pct(t.margin), rowsSpec('Margin', {}))) +
-      '</div><div class="ov-sub">' + money(t.profit) + ' profit ÷ ' + money(t.revenue) + ' revenue</div>' + viewLink(rowsSpec('Margin · all clients', {})) + '</div>';
+  // ---------------------------------------------------------------- cards
+  function renderCards() {
+    const mtd = M();
+    const tone = profitTone(mtd.total, mtd.hasData);
+    const heroes = PERIOD_KEYS.map((key) => {
+      const p = data.periods[key];
+      const body = p.hasData
+        ? clickable(money(p.total.profit), rowsSpec(key, periodLabel(key) + ' profit', {}), 'ov-hero-v ' + cls(profitTone(p.total, true) === 'grey' ? '' : profitTone(p.total, true)), moneyExact(p.total.profit) + ' · ' + periodHint(key))
+        : '<div class="ov-hero-v">' + nd('No rows in raw_current for this range') + '</div>';
+      return '<div><div class="ov-hero-k" title="' + esc(periodHint(key)) + '">' + periodLabel(key) + '</div>' + body + '</div>';
+    }).join('');
+    const splits = [
+      ['Walker PPL', 'walkerPpl', { group: 'walkerPpl' }, 'Walker pay-per-lead'],
+      ['Agency fee', 'walkerAgency', { group: 'walkerAgency' }, 'Walker agency fee, 35% of WAGENCY'],
+      ['Non-Walker', 'other', { group: 'other' }, 'Every client that is not Walker'],
+    ].map(([label, key, filt, hint]) => '<tr><td title="' + esc(hint) + '">' + label + '</td>' +
+      PERIOD_KEYS.map((pk) => '<td>' + figure(pk, data.periods[pk][key], label, filt) + '</td>').join('') + '</tr>').join('');
+    const stateNames = [];
+    for (const s of M().byState || []) if (s.state !== 'Unmapped' && !stateNames.includes(s.state)) stateNames.push(s.state);
+    const stateRows = stateNames.map((state) => {
+      const sample = M().byState.find((s) => s.state === state);
+      const label = state === 'NW' ? 'Nationwide' : (sample.label || state);
+      const cells = PERIOD_KEYS.map((key) => {
+        const s = (data.periods[key].byState || []).find((x) => x.state === state);
+        if (!s || !s.hasData) return '<td>' + nd('No rows') + '</td>';
+        const toneBit = profitTone(s, true);
+        return '<td>' + clickable(money(s.profit), rowsSpec(key, label + ' profit', { states: [state] }), cls(toneBit === 'grey' ? '' : toneBit), moneyExact(s.profit)) + '</td>';
+      }).join('');
+      return '<tr><td>' + esc(label) + '</td>' + cells + '</tr>';
+    }).join('');
+    const head = '<tr><th></th>' + PERIOD_KEYS.map((k) => '<th title="' + esc(periodHint(k)) + '">' + periodLabel(k) + '</th>').join('') + '</tr>';
+    const profit = '<article class="ov-card ov-profit tone-' + tone + '"><div class="ov-card-head"><h2><span class="ov-dot ' + tone + '"></span>Profit</h2>' +
+      '<div class="ov-view">' + clickable('View details ›', rowsSpec('mtd', 'Profit · all clients', {})) + '</div></div>' +
+      '<div class="ov-hero-row">' + heroes + '</div>' +
+      '<table class="ov-mini"><thead>' + head + '</thead><tbody>' + splits +
+      '<tr class="ov-mini-label"><td colspan="4">By state</td></tr>' + stateRows + '</tbody></table></article>';
 
-    const sc = p.statusCounts;
-    const statusTile = '<div class="ov-tile"><div class="ov-tile-label">Client status</div><div class="ov-counts">' +
-      ['red', 'orange', 'green', 'grey'].map((c) => clickable('<b>' + sc[c] + '</b> ' + WORD[c], { kind: 'filter', colour: c }, 'ov-pill b-' + c)).join('') +
-      '</div><div class="ov-sub">Off Track = losing money. No data = replacement, cost per case or target missing.</div>' +
-      viewLink({ kind: 'filter', colour: ['red', 'orange', 'green', 'grey'].find((c) => sc[c]) || 'grey' }) + '</div>';
+    const mt = mtd.total;
+    const marginBody = !mtd.hasData || mt.margin == null
+      ? '<div class="ov-big">' + nd(mtd.hasData ? 'No revenue in this range' : 'No rows in this range') + '</div>'
+      : '<div class="ov-big ' + cls(tone) + '">' + clickable(pct(mt.margin), rowsSpec('mtd', 'Margin', {}), '', moneyExact(mt.profit) + ' profit ÷ ' + moneyExact(mt.revenue) + ' revenue') + '</div>';
+    const margin = '<article class="ov-card tone-' + tone + '"><div class="ov-card-head"><h2><span class="ov-dot ' + tone + '"></span>Margin</h2></div>' +
+      marginBody + '<div class="ov-sub">Month to date' + (mtd.hasData && mt.margin != null ? ' · ' + money(mt.profit) + ' profit ÷ ' + money(mt.revenue) + ' revenue' : '') + '</div>' +
+      '<div class="ov-view">' + clickable('View details ›', rowsSpec('mtd', 'Margin · all clients', {})) + '</div></article>';
+
+    const sc = mtd.statusCounts;
+    const counts = ['green', 'orange', 'red', 'grey'].map((c) =>
+      clickable('<b>' + sc[c] + '</b> ' + WORD[c].toLowerCase(), { kind: 'filter', colour: c }, 'ov-count b-' + c)).join('');
+    const status = '<article class="ov-card"><div class="ov-card-head"><h2>Client status</h2></div><div class="ov-counts">' + counts + '</div>' +
+      '<div class="ov-sub">A client takes the colour of its worst metric. Grey means something is missing.</div>' +
+      '<div class="ov-view">' + clickable('View details ›', { kind: 'status', title: 'Client status' }) + '</div></article>';
 
     const f = data.freshness;
-    const freshWord = f.colour === 'green' ? 'Fresh' : f.colour === 'orange' ? 'Not restated' : 'Stale';
-    const staleList = (f.stale || []).length
-      ? '<ul class="ov-stale">' + f.stale.map((s) => '<li>' + esc(s.source) + ' <span class="c-red">' + esc(/^through/.test(s.age) ? s.age : s.age + ' old') + '</span></li>').join('') + '</ul>'
-      : (f.reason ? '<div class="ov-sub">' + esc(f.reason) + '</div>' : '');
-    const freshTile = '<div class="ov-tile"><div class="ov-tile-label">Data freshness</div><div class="ov-big c-' + f.colour + '">' +
-      clickable(freshWord, { kind: 'fresh', title: 'Data freshness' }) + '</div>' + staleList +
-      '<div class="ov-sub">Last load ' + (f.latest ? ptTime(f.latest) : 'unknown') + '</div>' + viewLink({ kind: 'fresh', title: 'Data freshness' }) + '</div>';
+    const freshTitle = f.colour === 'green'
+      ? 'All sources updated' + (f.latest ? ' ' + ptClock(f.latest) : '')
+      : (f.colour === 'orange' ? 'Yesterday not restated' : 'Stale');
+    const fresh = '<article class="ov-card tone-' + f.colour + '"><div class="ov-card-head"><h2><span class="ov-dot ' + f.colour + '"></span>Data freshness</h2></div>' +
+      '<div class="ov-big ' + cls(f.colour) + '" style="font-size:18px;letter-spacing:0;line-height:1.3">' +
+      clickable(esc(freshTitle), { kind: 'fresh', title: 'Data freshness' }) + '</div>' +
+      (f.colour !== 'green' && f.reason ? '<div class="ov-sub">' + esc(f.reason) + '</div>' : '<div class="ov-sub">Red after 24 hours. Orange after 10:15 AM PT if yesterday has not been restated.</div>') +
+      '<div class="ov-view">' + clickable('View details ›', { kind: 'fresh', title: 'Data freshness' }) + '</div></article>';
 
-    const a = data.agency || { connected: false };
-    const agencyTile = '<div class="ov-tile"><div class="ov-tile-label">Walker Agency media balance</div>' +
-      (!a.connected ? '<div class="ov-big c-grey">Tracker not connected yet</div>'
-        : a.value == null ? '<div class="ov-big">' + nd(a.error) + '</div>'
-          : '<div class="ov-big">' + money(a.value) + '</div><div class="ov-sub">left before the next Walker invoice</div>') + viewLink({ kind: 'agency' }) + '</div>';
-
-    $('#tiles').innerHTML = profitTile + '<div class="ov-row2">' + marginTile + statusTile + freshTile + agencyTile + '</div>';
+    $('#cards').innerHTML = profit + margin + status + fresh;
   }
-  // Chip label: state code names, with Walker's NW / Multi spelled out as on the sheet's key.
-  const shortState = (s) => (s.state === 'NW' ? 'Nationwide' : s.state === 'Multi' ? 'Multi-state' : s.label);
 
-  // ---------------------------------------------------------------- client table
+  // ---------------------------------------------------------------- table (always month to date)
+  function shortName(c) {
+    const k = String(c.key || '').toLowerCase();
+    if (k === 'walker ca') return 'Walker CA';
+    if (k === 'walker nw') return 'Walker NW';
+    if (k === 'walker agency') return 'Walker Agency';
+    if (k.startsWith('sasooness')) return 'Sasooness';
+    if (/^km/.test(k)) return 'KM Law';
+    if (k.includes('bryan')) return 'Bryan Rodriguez';
+    if (k.includes('ruy')) return 'Ruy Mireles';
+    if (k.startsWith('b2b')) return 'B2B';
+    return c.sheetName || c.name;
+  }
+  const stateCode = (s) => (s === 'NW' ? 'NW' : s === 'Multi' ? 'Multi' : s);
   const td = (inner, c, title) => '<td class="num ' + (c || '') + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + inner + '</td>';
-  // Compact grey dash for a missing half of a pair ("$90 / —"), reason on hover.
-  const dash = (why) => '<span class="c-grey" title="' + esc(why || 'No data') + '">—</span>';
-  function clientCells(c) {
-    const spec = (what) => rowsSpec(fullName(c) + ' · ' + what, { clients: [c.key] });
-    const tag = multiState.has(c.name) ? '<span class="ov-tag" title="This buyer has rows in more than one state">multi-state</span>' : '';
-    const nameLink = c.href ? '<a href="' + c.href + '" title="Open ' + esc(c.name) + '’s dashboard">' + esc(c.name) + '</a>' : esc(c.name);
-    const name = '<td class="ov-client" title="' + esc(fullName(c)) + '"><div class="ov-name">' + nameLink + '</div><div class="ov-line">' + (c.line ? '<span class="ov-vs">' + esc(c.line) + '</span>' : '') + tag + '</div></td>';
-    // Status: dot + word on line 1; the reason on one truncated line, full text on hover.
-    const status = '<td class="ov-status" title="' + esc(c.statusNote || WORD[c.status]) + '"><div><span class="ov-dot ' + c.status + '"></span>' + WORD[c.status] + '</div>' +
-      '<div class="ov-note">' + esc(c.statusNote || '') + '</div></td>';
-    const profit = td(clickable(money(c.profit), spec('Profit')), cls(c.profitColour === 'grey' ? '' : c.profitColour));
-    const margin = c.margin == null ? td(nd(c.revenue ? '' : 'No revenue in this range')) : td(clickable(pct(c.margin), spec('Margin')), cls(c.profitColour));
-    const ppl = c.profitPerLead == null ? td(nd(c.pplApplies === false ? 'Not applicable to this deal' : 'No leads in range'))
-      : td(clickable(money(c.profitPerLead), spec('Profit per lead')), c.profitPerLead < 0 ? 'c-red' : '');
-    // Cost / lead vs price: "$249 / $307", or "$90 / —" when there's no per-lead price.
-    const cpl = c.costPerLead == null ? td(nd(c.cplApplies === false ? 'Not applicable to this deal' : 'No leads in range'))
-      : td(clickable(money(c.costPerLead), spec('Cost per lead')) + ' <span class="ov-slash">/</span> ' +
-        (c.pricePerLead == null ? dash('No per-lead price for this deal') : clickable(money(c.pricePerLead), spec('Price per lead'))), cls(c.cplColour), 'Cost per lead / price per lead');
-    // Cost per case, 2 lines: "Cost per QMVA: $1,327 / —" (cost / our price), then muted "Target: —".
-    // Coloured only against the target (grey without one).
-    const caseV = c.costPerCase == null ? dash(c.caseApplies === false ? 'Not applicable to this deal' : c.caseNote) : clickable(money(c.costPerCase), spec(c.caseLabel));
-    const priceV = c.pricePerCase == null ? dash('No price_per_case on Settings for this client/state') : money(c.pricePerCase);
-    const tgtV = c.target == null ? dash(c.targetApplies === false ? 'Not applicable to this deal' : c.targetNote) : money(c.target);
-    const caseCell = td('<div><span class="ov-vs">' + esc(c.caseLabel) + ':</span> ' + caseV + ' <span class="ov-slash">/</span> ' + priceV + '</div><div class="ov-vs">Target: ' + tgtV + '</div>',
-      'ov-case ' + (c.costPerCase != null && c.target != null ? cls(c.caseColour) : ''), c.caseLabel + ' / our price per case · target');
-    const repl = c.replacement == null ? td(nd(c.replApplies === false ? 'Not applicable to this deal' : c.replNote))
-      : td(clickable(pct(c.replacement), spec('Replacement')), cls(c.replColour), c.replSource || '');
-    const leads = c.leads ? td(clickable(int(c.leads.sent) + ' / ' + int(c.leads.accepted), spec('Leads'))) : td(nd('Leads for this client are not loaded into raw_current'));
-    let pack;
-    if (!c.isPack) pack = td(nd('Not a lead pack'));
-    else if (!c.pack) pack = td(nd('No rows on from_mark_ppl yet'));
-    else if (c.pack.delivered == null || c.pack.packSize == null) pack = td(nd('Tracker row has no leads delivered / pack size'));
-    else {
-      // "46/50", plus "Pack about to run out" when the tracker flags it, with its own flag text.
-      const runningOut = /run(ning)?\s*out|almost|low|reorder|renew/i.test(c.pack.flag || '');
-      pack = td(int(c.pack.delivered) + '/' + int(c.pack.packSize) +
-        (runningOut ? '<div><span class="ov-flag">Pack about to run out</span></div>' : '') + (c.pack.flag ? '<div class="ov-vs">' + esc(c.pack.flag) + '</div>' : ''));
-    }
-    const chev = '<td class="ov-chev">' + (c.href ? '<a href="' + c.href + '" aria-label="Open ' + esc(c.name) + '">&rsaquo;</a>' : '') + '</td>';
-    return name + status + profit + margin + ppl + cpl + caseCell + repl + leads + pack + chev;
+  const summable = (c) => c.rows > 0 && !c.revenueMissing;
+
+  function subtotalOf(clients) {
+    const summed = clients.filter(summable);
+    const revenue = summed.reduce((a, c) => a + c.revenue, 0);
+    const profit = summed.reduce((a, c) => a + c.profit, 0);
+    const withLeads = clients.filter((c) => c.leads);
+    return {
+      revenue, profit, hasData: summed.length > 0,
+      margin: revenue > 0 ? profit / revenue : null,
+      incomplete: clients.some((c) => c.revenueMissing),
+      leads: withLeads.length ? { sent: withLeads.reduce((a, c) => a + c.leads.sent, 0), accepted: withLeads.reduce((a, c) => a + c.leads.accepted, 0) } : null,
+    };
   }
+
+  function clientCells(c, multiState) {
+    const spec = (what) => rowsSpec('mtd', fullName(c) + ' · ' + what, { clients: [c.key] });
+    const base = shortName(c);
+    const code = stateCode(c.state);
+    const label = multiState.has(c.name) && base !== code && !base.endsWith(' ' + code) && !base.endsWith(code) ? base + ' · ' + code : base;
+    const tag = multiState.has(c.name) ? '<span class="ov-tag">multi-state</span>' : '';
+    const nameLink = c.href ? '<a href="' + esc(c.href) + '">' + esc(label) + '</a>' : esc(label);
+    const name = '<td class="ov-client" title="' + esc(fullName(c)) + '"><div class="ov-name">' + nameLink + '</div>' +
+      (c.line ? '<div class="ov-line"><span>' + esc(c.line) + '</span>' + tag + '</div>' : (tag ? '<div class="ov-line">' + tag + '</div>' : '')) + '</td>';
+    const status = '<td class="ov-status" title="' + esc(c.statusNote || WORD[c.status]) + '"><span class="ov-status-pill b-' + c.status + '"><span class="ov-dot ' + c.status + '"></span>' + WORD[c.status] + '</span></td>';
+
+    const noMoney = !c.rows || c.revenueMissing;
+    const profit = noMoney
+      ? td(nd(c.revenueMissing ? 'Revenue missing for this range' : 'No rows in this range'))
+      : td(clickable(money(c.profit), spec('Profit'), '', moneyExact(c.profit)), cls(c.profitColour === 'grey' ? '' : c.profitColour));
+    const margin = c.margin == null ? td(nd(c.revenue ? '' : 'No revenue in this range'))
+      : td(clickable(pct(c.margin), spec('Margin')), cls(c.profitColour));
+    const na = (applies, why) => (applies === false ? dash('Not part of this deal') : nd(why || 'No data'));
+    const ppl = c.profitPerLead == null ? td(na(c.pplApplies, 'No leads in this range'))
+      : td(clickable(money(c.profitPerLead), spec('Profit per lead')), c.profitPerLead < 0 ? 'c-red' : '');
+    const cpl = c.costPerLead == null ? td(na(c.cplApplies, 'No leads in this range'))
+      : td(clickable(money(c.costPerLead), spec('Cost per lead')) + ' <span class="ov-slash">/</span> ' +
+        (c.pricePerLead == null ? dash('No price per lead') : clickable(money(c.pricePerLead), spec('Price per lead'))),
+        cls(c.cplColour), 'Cost per lead / price per lead');
+
+    const caseLabel = c.caseLabel || 'Cost per signed case';
+    const caseCell = c.caseApplies === false ? td(dash('Not part of this deal')) : td(
+      '<div>' + (c.costPerCase == null ? dash(c.caseNote || 'No data') : clickable(money(c.costPerCase), spec(caseLabel))) +
+      ' <span class="ov-slash">/</span> ' +
+      (c.pricePerCase == null ? dash('No price per case on Settings for this client and state') : clickable(money(c.pricePerCase), spec('Price per case'))) +
+      '</div><div class="ov-metric-label">' + esc(caseLabel) + '</div>',
+      cls(c.caseColour), caseLabel + ' versus our price');
+
+    const cut = data.settings.caseOrangeOfTarget;
+    const caseWord = c.caseColour === 'red' ? 'Above target'
+      : c.caseColour === 'orange' ? 'Above ' + (cut == null ? 'the orange line of' : pctWhole(cut) + ' of') + ' target'
+      : c.caseColour === 'green' ? 'Within target' : (c.targetNote || 'No target');
+    const target = c.target == null ? td(na(c.targetApplies, c.targetNote || 'No target set'))
+      : td(clickable(money(c.target), spec('Target cost per case')), cls(c.caseColour), caseWord);
+
+    const repl = c.replacement == null ? td(na(c.replApplies, c.replNote || 'No data'))
+      : td(clickable(pct(c.replacement), spec('Replacement')), cls(c.replColour), c.replSource || 'Replacement rate');
+    const leads = c.leads ? td(clickable(int(c.leads.sent) + ' / ' + int(c.leads.accepted), spec('Leads')), '', 'Leads sent / accepted') : td(nd('Leads are not in raw_current'));
+    const pack = packCell(c);
+    return name + status + profit + margin + ppl + cpl + caseCell + target + repl + leads + pack;
+  }
+
+  function packCell(c) {
+    if (!c.isPack) return td(dash('Not a lead pack'));
+    if (!c.pack) return td(nd('No pack row on from_mark_ppl'));
+    const p = c.pack;
+    let pace = '';
+    if (p.delivered != null && p.packSize != null) pace = int(p.delivered) + '/' + int(p.packSize);
+    else if (p.pctDelivered != null) pace = pct(p.pctDelivered);
+    else if (p.pace) pace = esc(p.pace);
+    else return td(nd('Pack row has no delivered count or pace'));
+    const flag = String(p.flag || '').trim();
+    const runningOut = /pack about to run out|run(?:ning)?\s*out|almost out|low remaining/i.test(flag);
+    const paceNote = p.pace && pace !== p.pace ? '<div class="ov-flagline">' + esc(p.pace) + '</div>' : '';
+    const badge = runningOut ? '<div class="ov-runout">Pack about to run out</div>' : '';
+    const rest = flag.replace(/pack about to run out/ig, '').replace(/^[\s—\-:,]+/, '').trim();
+    const flagLine = rest ? '<div class="ov-flagline">' + esc(rest) + '</div>' : (!runningOut && flag ? '<div class="ov-flagline">' + esc(flag) + '</div>' : '');
+    return td('<div>' + pace + '</div>' + paceNote + badge + flagLine, 'ov-pack', 'Delivery pace');
+  }
+
   function renderTable() {
-    let html = '';
-    const groupsAll = P().groups;
+    const groupsAll = M().groups;
     const names = new Map();
-    for (const g of groupsAll) for (const c of g.clients) { if (!names.has(c.name)) names.set(c.name, new Set()); names.get(c.name).add(g.state); }
-    multiState = new Set([...names].filter(([, st]) => st.size > 1).map(([n]) => n));
+    for (const g of groupsAll) for (const c of g.clients) {
+      if (!names.has(c.name)) names.set(c.name, new Set());
+      names.get(c.name).add(g.state);
+    }
+    const multiState = new Set([...names].filter(([, st]) => st.size > 1).map(([n]) => n));
+    let html = '';
     if (statusFilter) {
       const n = groupsAll.reduce((a, g) => a + g.clients.filter((c) => c.status === statusFilter).length, 0);
-      html += '<tr class="ov-filter-row"><td colspan="11"><span class="ov-sticky">Showing ' + n + ' ' + WORD[statusFilter] + ' client' + (n === 1 ? '' : 's') + ' · <span class="ov-click" data-clear-filter="1">Show all</span></span></td></tr>';
+      html += '<tr class="ov-filter-row"><td colspan="11">Showing ' + n + ' ' + WORD[statusFilter] + (n === 1 ? '' : ' clients') +
+        ' · <span class="ov-click" data-clear-filter="1">Show all</span></td></tr>';
     }
     for (const g of groupsAll) {
       const shown = statusFilter ? g.clients.filter((c) => c.status === statusFilter) : g.clients;
       if (!shown.length) continue;
-      // Every state's header bar carries its subtotal, in the same columns as the rows: summed
-      // profit and leads, margin recomputed from the summed dollars (never an average of %s).
-      const s = g.subtotal;
-      const keys = g.clients.map((c) => c.key);
-      const spec = (what) => rowsSpec(g.label + ' · ' + what, { clients: keys });
-      html += '<tr class="ov-state-row"><td class="ov-client" colspan="2"><span class="ov-sticky">' + esc(g.label) +
-        (s.incomplete ? ' <span class="c-grey" title="A client in this state has leads with no price">(incomplete)</span>' : '') + '</span></td>' +
-        td(clickable(money(s.profit), spec('Profit')), s.profit < 0 ? 'c-red' : '', 'State subtotal') +
-        (s.margin == null ? td(dash('No revenue in this state')) : td(clickable(pct(s.margin), spec('Margin')), '', 'Margin from the summed dollars')) +
-        '<td></td><td></td><td></td><td></td>' +
-        (s.leads ? td(clickable(int(s.leads.sent) + ' / ' + int(s.leads.accepted), spec('Leads')), '', 'Summed leads') : td(dash('No leads loaded'))) + '<td></td><td></td></tr>';
-      for (const c of shown) html += '<tr class="ov-row">' + clientCells(c) + '</tr>';
+      const s = subtotalOf(shown);
+      const keys = shown.map((c) => c.key);
+      const spec = (what) => rowsSpec('mtd', g.label + ' · ' + what, { clients: keys });
+      const profitBit = s.hasData
+        ? clickable(money(s.profit), spec('Profit'), '', moneyExact(s.profit))
+        : nd('No priced rows in this state');
+      html += '<tr class="ov-state-row"><td class="ov-client" colspan="2"><span class="ov-state-name">' + esc(g.label) + '</span>' +
+        (s.incomplete ? ' <span class="ov-nd" title="A client in this state has no price">incomplete</span>' : '') + '</td>' +
+        td(profitBit, s.hasData ? cls(profitTone({ profit: s.profit, margin: s.margin }, true)) : '', 'State total') +
+        '<td colspan="8"></td></tr>';
+      for (const c of shown) html += '<tr class="ov-row">' + clientCells(c, multiState) + '</tr>';
+      const marginBit = s.margin == null ? dash('No revenue in this state') : clickable(pct(s.margin), spec('Margin'), '', 'Margin recomputed from the summed dollars');
+      const marginTone = s.margin == null ? '' : cls(profitTone({ profit: s.profit, margin: s.margin }, s.hasData));
+      const leadsBit = s.leads ? clickable(int(s.leads.sent) + ' / ' + int(s.leads.accepted), spec('Leads'), '', 'Sum of leads sent / accepted') : dash('No leads');
+      html += '<tr class="ov-subtotal"><td class="ov-client" colspan="2">Subtotal</td>' +
+        td(s.hasData ? clickable(money(s.profit), spec('Profit'), '', moneyExact(s.profit)) : nd('No priced rows'), s.hasData ? cls(profitTone({ profit: s.profit, margin: s.margin }, true)) : '') +
+        td(marginBit, marginTone) + '<td></td><td></td><td></td><td></td><td></td>' +
+        td(leadsBit) + '<td></td></tr>';
     }
-    const t = P().total;
-    if (!statusFilter) {
-      const sent = groupsAll.reduce((a, g) => a + (g.subtotal.leads ? g.subtotal.leads.sent : 0), 0);
-      const acc = groupsAll.reduce((a, g) => a + (g.subtotal.leads ? g.subtotal.leads.accepted : 0), 0);
-      html += '<tr class="ov-total"><td class="ov-client" colspan="2"><span class="ov-sticky">All clients</span></td>' + td(clickable(money(t.profit), rowsSpec('All clients · Profit', {})), t.profit < 0 ? 'c-red' : '') +
-        (t.margin == null ? td(dash()) : td(clickable(pct(t.margin), rowsSpec('All clients · Margin', {})))) + '<td></td><td></td><td></td><td></td>' +
-        td(clickable(int(sent) + ' / ' + int(acc), rowsSpec('All clients · Leads', {}))) + '<td></td><td></td></tr>';
-    }
-    $('#client-body').innerHTML = html;
+    $('#client-body').innerHTML = html || '<tr><td colspan="11" class="empty-msg">No active clients in this range.</td></tr>';
+    const p = M();
+    $('#table-sub').textContent = 'Month to date · ' + rangeText(p) + ' · subtotals add dollars and leads, then recompute margin';
   }
 
-  // ---------------------------------------------------------------- notices (data problems only)
+  function renderLegend() {
+    const s = data.settings;
+    const marginCut = s.orangeBand == null ? 'the Settings orange band' : pctWhole(s.orangeBand);
+    const replOrange = s.orangeReplacement == null ? 'the Settings orange line' : pctWhole(s.orangeReplacement);
+    const replRed = s.maxReplacement == null ? 'the Settings max' : pctWhole(s.maxReplacement);
+    const caseCut = s.caseOrangeOfTarget == null ? 'the Settings line' : pctWhole(s.caseOrangeOfTarget);
+    $('#legend').innerHTML =
+      '<span class="c-red">Red</span> — losing money, replacement above ' + replRed + ', or cost per case above target. ' +
+      '<span class="c-orange">Orange</span> — margin under ' + marginCut + ', replacement from ' + replOrange + ', or cost per case above ' + caseCut + ' of target. ' +
+      '<span class="c-green">Green</span> — inside those cutoffs. ' +
+      '<span class="c-grey">Grey</span> — missing data or a missing target. Never shown as $0 or green. ' +
+      'Walker rows say Cost per QMVA. Pack rows say Cost per signed case. ' +
+      'A buyer in several states has a row in each. Nationwide is its own group. Click a number for the rows behind it.';
+  }
+
   function renderNotices() {
     let html = '';
     if (data.error) html += '<div class="ov-notice is-error">Can’t reach the Client Profitability sheet right now — showing the last good read' + (data.lastGoodAt ? ' from ' + ptTime(data.lastGoodAt) : '') + '.</div>';
     if (data.checks && data.checks.length) {
-      html += '<details class="ov-notice is-error"><summary>Summary and raw_current disagree on ' + data.checks.length + ' number' + (data.checks.length > 1 ? 's' : '') + ' (' + shortDate(data.summaryWindow.start) + '–' + shortDate(data.summaryWindow.end) + ')</summary><ul>' +
-        data.checks.map((c) => '<li>' + esc(c.client) + ' — ' + esc(c.metric) + ': Summary ' + money2(c.summary) + ' vs raw_current ' + money2(c.raw) + ' (' + money2(c.diff) + ')</li>').join('') + '</ul></details>';
+      html += '<details class="ov-notice is-error"><summary>Summary and raw_current disagree on ' + data.checks.length + ' number' + (data.checks.length > 1 ? 's' : '') + '</summary><ul>' +
+        data.checks.map((c) => '<li>' + esc(c.client) + ' — ' + esc(c.metric) + ': Summary ' + moneyExact(c.summary) + ', raw_current ' + moneyExact(c.raw) + ' (' + moneyExact(c.diff) + ')</li>').join('') + '</ul></details>';
+    }
+    if (data.warnings && data.warnings.length) {
+      html += '<details class="ov-notice"><summary>' + data.warnings.length + ' sheet note' + (data.warnings.length > 1 ? 's' : '') + '</summary><ul>' +
+        data.warnings.map((w) => '<li>' + esc(w) + '</li>').join('') + '</ul></details>';
     }
     $('#notices').innerHTML = html;
   }
@@ -180,7 +302,6 @@
     $('#drawer').classList.remove('is-open'); $('#scrim').classList.remove('is-open');
     $('#drawer').setAttribute('aria-hidden', 'true');
   }
-  // Rows grouped client → day → source (Pacific dates, as raw_current stores them).
   function rowsDetail(spec) {
     const rows = data.detail.filter((r) => r.date >= spec.start && r.date <= spec.end &&
       (!spec.group || r.group === spec.group) && (!spec.clients || spec.clients.includes(r.client)) && (!spec.states || spec.states.includes(r.state)));
@@ -188,77 +309,75 @@
     const byClient = new Map();
     for (const r of rows) { if (!byClient.has(r.name)) byClient.set(r.name, []); byClient.get(r.name).push(r); }
     const tot = (rs) => rs.reduce((a, r) => ({ sent: a.sent + r.sent, acc: a.acc + r.accepted, ret: r.returned == null ? a.ret : (a.ret || 0) + r.returned, cost: a.cost + r.cost, rev: a.rev + r.revenue, profit: a.profit + r.profit }), { sent: 0, acc: 0, ret: null, cost: 0, rev: 0, profit: 0 });
-    const line = (c, label, t, extra) => '<tr class="' + c + '"><td>' + label + '</td><td class="num">' + int(t.sent) + ' / ' + int(t.acc) + '</td><td class="num">' + (t.ret == null ? nd('Returns not reported') : int(t.ret)) + '</td><td class="num">' + money2(t.cost) + '</td><td class="num">' + money2(t.rev) + '</td><td class="num ' + (t.profit < 0 ? 'c-red' : '') + '">' + money2(t.profit) + '</td><td>' + (extra || '') + '</td></tr>';
-    let html = '<table><thead><tr><th>Client / day / source</th><th class="num">Sent / acc.</th><th class="num">Returned</th><th class="num">Cost</th><th class="num">Revenue</th><th class="num">Profit</th><th>Loaded (PT)</th></tr></thead><tbody>';
+    const line = (c, label, t, extra) => '<tr class="' + c + '"><td>' + label + '</td><td class="num">' + int(t.sent) + ' / ' + int(t.acc) + '</td><td class="num">' + (t.ret == null ? nd('Returns not reported') : int(t.ret)) + '</td><td class="num">' + moneyExact(t.cost) + '</td><td class="num">' + moneyExact(t.rev) + '</td><td class="num ' + (t.profit < 0 ? 'c-red' : '') + '">' + moneyExact(t.profit) + '</td><td>' + (extra || '') + '</td></tr>';
+    let html = '<table><thead><tr><th>Client / day / source</th><th class="num">Sent / accepted</th><th class="num">Returned</th><th class="num">Cost</th><th class="num">Revenue</th><th class="num">Profit</th><th>Loaded (PT)</th></tr></thead><tbody>';
     html += line('ov-subtotal', 'Total', tot(rows), '');
     for (const [name, rs] of [...byClient.entries()].sort()) {
-      html += line('ov-d-client', esc(name), tot(rs), '<span class="ov-vs">' + esc(rs[0].rule) + '</span>');
+      html += line('ov-d-client', esc(name), tot(rs), '<span class="ov-muted">' + esc(rs[0].rule) + '</span>');
       const byDay = new Map();
       for (const r of rs) { if (!byDay.has(r.date)) byDay.set(r.date, []); byDay.get(r.date).push(r); }
       for (const [day, ds] of [...byDay.entries()].sort().reverse()) {
         html += line('ov-d-day', shortDate(day) + ' (' + new Date(day + 'T12:00:00Z').toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }) + ')', tot(ds), '');
-        for (const r of ds) html += line('ov-d-src', esc(r.source) + (r.platform ? ' · ' + esc(r.platform) : '') + (r.revenueMissing ? ' <span class="c-grey">(no price)</span>' : ''), { sent: r.sent, acc: r.accepted, ret: r.returned, cost: r.cost, rev: r.revenue, profit: r.profit }, '<span class="ov-vs">' + esc(r.loadedAt ? ptTime(r.loadedAt) : '') + '</span>');
+        for (const r of ds) html += line('ov-d-src', esc(r.source) + (r.platform ? ' · ' + esc(r.platform) : '') + (r.revenueMissing ? ' <span class="ov-nd">no price</span>' : ''), { sent: r.sent, acc: r.accepted, ret: r.returned, cost: r.cost, rev: r.revenue, profit: r.profit }, '<span class="ov-muted">' + esc(r.loadedAt ? ptTime(r.loadedAt) : '') + '</span>');
       }
     }
     return html + '</tbody></table>';
   }
   function showDetail(spec) {
-    if (spec.kind === 'rows') return openDrawer(spec.title, 'raw_current rows · client → day → source · Pacific dates', rowsDetail(spec));
+    if (!spec) return;
+    if (spec.kind === 'rows') return openDrawer(spec.title, 'raw_current · client, then day, then source · Pacific time', rowsDetail(spec));
     if (spec.kind === 'filter') {
-      statusFilter = spec.colour; renderTable();
-      document.querySelector('.ov-table').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      statusFilter = spec.colour;
+      render();
+      const table = document.querySelector('.ov-table');
+      if (table) table.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
-    if (spec.kind === 'agency') {
-      const a = data.agency || { connected: false };
-      return openDrawer('Walker Agency media balance', 'Balance left before the next Walker invoice',
-        !a.connected ? '<p class="empty-msg">The agency tracker sheet isn’t connected yet, so there’s no balance to show. Once it exists, its balance cell is read every 5 minutes.</p>'
-          : a.value == null ? '<p class="empty-msg">Tracker connected, but its balance cell is empty or not a number' + (a.error ? ' (' + esc(a.error) + ')' : '') + '.</p>'
-            : '<p>' + money(a.value) + ' left before the next Walker invoice.</p>');
-    }
     if (spec.kind === 'status') {
-      const list = P().groups.flatMap((g) => g.clients).filter((c) => c.status === spec.colour);
-      return openDrawer(spec.title, 'Click a client to see its rows', list.length
-        ? '<table><tbody>' + list.map((c) => '<tr><td><span class="ov-dot ' + c.status + '"></span>' + clickable(esc(fullName(c)), rowsSpec(fullName(c), { clients: [c.key] })) + '</td><td>' + esc(c.state) + '</td><td class="ov-vs">' + esc(c.statusNote) + '</td></tr>').join('') + '</tbody></table>'
+      const list = M().groups.flatMap((g) => g.clients.map((c) => ({ ...c, groupLabel: g.label })));
+      return openDrawer('Client status', 'Month to date · click a client for its rows', list.length
+        ? '<table><tbody>' + list.map((c) => '<tr><td><span class="ov-dot ' + c.status + '"></span> ' + clickable(esc(fullName(c)), rowsSpec('mtd', fullName(c), { clients: [c.key] })) + '</td><td>' + esc(c.groupLabel) + '</td><td class="ov-muted">' + esc(c.statusNote || WORD[c.status]) + '</td></tr>').join('') + '</tbody></table>'
         : '<p class="empty-msg">None.</p>');
     }
     if (spec.kind === 'fresh') {
       const f = data.freshness;
-      return openDrawer('Data freshness', 'Latest raw_current load per source · red over 24h · orange = not restated since the last 10:15 AM PT run (' + ptTime(f.lastRun) + ')',
+      return openDrawer('Data freshness', 'Red if any source is over 24 hours old. Orange after 10:15 AM PT when yesterday has no loaded_at after that run (' + ptTime(f.lastRun) + ').',
         '<table><thead><tr><th>Source</th><th>Last loaded</th><th class="num">Age</th></tr></thead><tbody>' +
         (f.summaryThrough ? '<tr><td>Summary tab</td><td>Data through ' + longDate(f.summaryThrough) + '</td><td class="num"></td></tr>' : '') +
-        f.sources.map((s) => '<tr><td>' + esc(s.source) + '</td><td>' + ptTime(s.loadedAt) + '</td><td class="num ' + (s.ageHours > 24 ? 'c-red' : '') + '">' + (s.ageHours >= 48 ? (s.ageHours / 24).toFixed(1) + ' days' : Math.round(s.ageHours) + 'h') + '</td></tr>').join('') + '</tbody></table>');
+        (f.sources || []).map((s) => '<tr><td>' + esc(s.source) + '</td><td>' + ptTime(s.loadedAt) + '</td><td class="num ' + (s.ageHours > 24 ? 'c-red' : '') + '">' + (s.ageHours >= 48 ? (s.ageHours / 24).toFixed(1) + ' days' : Math.round(s.ageHours) + 'h') + '</td></tr>').join('') + '</tbody></table>');
     }
   }
 
-  // ---------------------------------------------------------------- load
   function render() {
     details.length = 0;
-    const p = P();
-    $('#range').textContent = rangeText(p) + ' · Pacific time';
-    $('#sub').textContent = '· data through ' + longDate(data.range.end) + ' (' + (data.range.basis === 'Summary' ? 'Summary tab' : 'raw_current') + ')';
-    document.querySelectorAll('[data-period]').forEach((b) => b.classList.toggle('is-on', b.dataset.period === period));
-    renderNotices(); renderTiles(); renderTable();
+    const p = M();
+    const through = p.end === data.yesterday ? '' : ' Sheet is through ' + longDate(p.end) + ', so “yesterday” is that day until the next load.';
+    $('#range').textContent = 'Month to date · ' + rangeText(p) + ' · Pacific time.' + through;
+    renderNotices();
+    renderCards();
+    renderTable();
+    renderLegend();
   }
+
   function load(force) {
     $('#live-text').textContent = force ? 'Re-reading the sheet…' : 'Loading…';
+    const btn = $('#refresh-btn');
+    if (btn) btn.classList.toggle('is-spinning', !!force);
     fetch('/overview-api/' + (force ? 'refresh' : 'data'), { method: force ? 'POST' : 'GET', cache: 'no-store' })
       .then((r) => { if (r.status === 403) { location.href = '/'; throw new Error('forbidden'); } return r.json(); })
       .then((d) => {
+        if (btn) btn.classList.remove('is-spinning');
         if (d.loading) { $('#live-text').textContent = 'Reading the sheet…'; setTimeout(load, 4000); return; }
         if (!d.periods) { $('#live-text').textContent = 'Sheet read failed'; $('#notices').innerHTML = '<div class="ov-notice is-error">' + esc(d.error || 'No data') + '</div>'; return; }
-        data = d; render();
-        // Never says "Live": just when the page last checked, and the dot follows data freshness.
+        data = d;
+        render();
         $('#live-text').textContent = 'Checked ' + new Date().toLocaleTimeString('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', minute: '2-digit' }) + ' PT';
-        $('#live-pill').className = 'live-pill ov-pill-' + d.freshness.colour;
       })
-      .catch(() => {});
+      .catch(() => { if (btn) btn.classList.remove('is-spinning'); });
   }
 
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-period]');
-    if (b && data) { period = b.dataset.period; render(); return; }
-    if (e.target.closest('[data-clear-filter]')) { statusFilter = null; renderTable(); return; }
+    if (e.target.closest('[data-clear-filter]')) { statusFilter = null; render(); return; }
     const d = e.target.closest('[data-d]');
     if (d) showDetail(details[Number(d.dataset.d)]);
   });

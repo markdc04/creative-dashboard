@@ -1,13 +1,12 @@
 // All Clients Overview — reads ONLY the Loudr Media "Client Profitability" Google Sheet and turns
-// it into one cross-client view: profit tiles (yesterday / week to date / month to date), MTD
-// margin, status counts, data freshness, the Walker Agency media balance, and a client table
-// grouped by state.
+// it into one cross-client view: profit for yesterday, week to date (Monday through yesterday) and
+// month to date, MTD margin, status counts, data freshness, and a client table grouped by state.
 //
-// Rules (from the page spec, claude-prompt-all-clients-overview.md):
-// - One date range for the whole page; every money figure is summed from raw_current over it, so
-//   tiles, state chips and the table tie out. Colour cutoffs come from the Settings tab. Status is
-//   red when a client loses money, grey when replacement / cost per case / target is missing,
-//   otherwise the worst metric colour. Missing data is grey "No data", never 0 or green.
+// Rules (ClickUp 1gaakyhhcj4, decided by Jeremiah):
+// - Money is summed from raw_current over one window per period, so tiles, state totals and the
+//   table tie out. The client table is month to date. Colour cutoffs come from Settings; a Summary
+//   cell that is already painted keeps that colour. A client's colour is its worst metric. Missing
+//   data or a missing target is grey "No data", never 0 or green.
 // - No bank cash, AR, or account numbers: Summary's cash/days-to-pay columns and its header notes
 //   (which name bank feeds) are never read into the payload.
 // - Headers are read by name; the few the sheet leaves blank fall back to a fixed column and are
@@ -19,18 +18,21 @@ const https = require('https');
 
 const SHEET_ID = '1FHWXf3ki-Lkl3RV8zZTm-vpQ6swh2i5qrqRIbX506PM';
 const POLL_MS = 5 * 60 * 1000;
-// Walker Agency media balance comes from an agency tracker that doesn't exist yet. Set both to
-// connect it, e.g. OVERVIEW_AGENCY_TRACKER_ID=<sheet id>, OVERVIEW_AGENCY_TRACKER_RANGE='Tracker'!B2
-// (the range's first cell must hold the balance left before the next Walker invoice).
-const AGENCY_TRACKER_ID = process.env.OVERVIEW_AGENCY_TRACKER_ID || '';
-const AGENCY_TRACKER_RANGE = process.env.OVERVIEW_AGENCY_TRACKER_RANGE || '';
 
-// State codes in Summary column "State" -> group label. Blank = inactive/unmapped (hidden).
+// State codes in Summary column "State" -> group label. Blank = inactive (hidden).
+// NW / National / Nationwide are one Nationwide group. Multi stays its own group until the sheet
+// has a real per-state split — cloning one profit figure into every state would double-count.
 const STATE_LABELS = {
-  CA: 'California', NW: 'Nationwide', Multi: 'Multi-state (AZ, GA, NV, SC, UT, WA)', AZ: 'Arizona',
-  WA: 'Washington', PA: 'Pennsylvania', TX: 'Texas', National: 'National',
+  CA: 'California', NW: 'Nationwide', Multi: 'Multi-state', AZ: 'Arizona',
+  WA: 'Washington', PA: 'Pennsylvania', TX: 'Texas',
 };
-const STATE_ORDER = ['CA', 'NW', 'Multi', 'AZ', 'WA', 'PA', 'TX', 'National'];
+const STATE_ORDER = ['TX', 'CA', 'WA', 'AZ', 'PA', 'Multi', 'NW'];
+function canonicalState(state) {
+  const s = norm(String(state || ''));
+  if (s === 'nw' || s === 'nationwide' || s === 'national') return 'NW';
+  if (s === 'multi' || s === 'multi-state' || s === 'multistate') return 'Multi';
+  return String(state || '').trim();
+}
 
 // Each client's existing dashboard page.
 function clientHref(name) {
@@ -403,7 +405,7 @@ function buildDaily(raw, summaryRows, settings, window) {
       revenue = r.sent * (price || 0);
     }
     const s = summaryFor(r.client);
-    return { ...r, rule, ruleText: RULE_TEXT[rule], revenue, cost: r.spend, profit: revenue - r.spend, revenueMissing, group: groupOf(r.client), state: s && s.state ? s.state : 'Unmapped' };
+    return { ...r, rule, ruleText: RULE_TEXT[rule], revenue, cost: r.spend, profit: revenue - r.spend, revenueMissing, group: groupOf(r.client), state: s && s.state ? (canonicalState(s.state) || 'Unmapped') : 'Unmapped' };
   });
 }
 
@@ -443,18 +445,6 @@ function freshness(raw, now = Date.now(), summaryThrough = '') {
   return { colour, reason, stale, summaryThrough, latest: latest ? new Date(latest).toISOString() : null, lastRun: new Date(lastRun).toISOString(), sources };
 }
 
-// --- agency tracker --------------------------------------------------------------------------
-async function agencyBalance() {
-  if (!AGENCY_TRACKER_ID || !AGENCY_TRACKER_RANGE) return { connected: false };
-  try {
-    const [vals] = await batchValues(AGENCY_TRACKER_ID, [AGENCY_TRACKER_RANGE]);
-    const v = num(((vals || [])[0] || [])[0]);
-    return v == null ? { connected: true, value: null, error: 'Range is empty or not a number' } : { connected: true, value: v };
-  } catch (err) {
-    return { connected: true, value: null, error: err.message };
-  }
-}
-
 // --- per-client metrics + status -------------------------------------------------------------
 // A Summary cell reading "n/a…" means the metric doesn't apply to that deal (e.g. replacement for
 // an agency fee). Anything else that isn't a number is missing data.
@@ -466,24 +456,38 @@ function clientRow(r, rows, ctx) {
   const dn = displayName(r.key, r.client);
   const isWalker = /^walker/i.test(r.key);
   const rule = revenueRule(r.key, r.dealType);
-  const tSet = settings.targets.find((x) => norm(x.client) === norm(r.key) && norm(x.state) === norm(r.state))
+  const sameState = (a, b) => canonicalState(a) === canonicalState(b) && canonicalState(a) !== '';
+  const tSet = settings.targets.find((x) => norm(x.client) === norm(r.key) && sameState(x.state, r.state))
+    || settings.targets.find((x) => norm(x.client) === norm(r.key) && !canonicalState(x.state))
     || settings.targets.find((x) => norm(x.client) === norm(r.key));
 
-  // Profit / margin
-  const margin = t.revenue > 0 ? t.profit / t.revenue : null;
-  const profitColour = t.profit < 0 ? 'red' : margin == null ? 'grey' : margin < band ? 'orange' : 'green';
+  // Profit / margin. A Summary cell that is already painted keeps that colour (the sheet and the
+  // page stay in agreement). Settings supplies the cutoff only when Summary left the cell blank.
+  // There is no hardcoded 15%: if B2 is missing the colour stays grey. Losing money is always red.
+  // Unknown revenue is grey, never a fake loss and never $0 painted green.
+  const margin = t.revenue > 0 && !t.revenueMissing ? t.profit / t.revenue : null;
+  const noActivity = !rows.length && t.revenue === 0 && t.cost === 0;
+  // A blank Summary cell is stored as grey because the value is missing. That is not a paint
+  // decision — only a cell that actually has a number can contribute its colour.
+  const painted = (m) => (m && m.value != null && m.colour ? m.colour : null);
+  let profitColour;
+  if (t.revenueMissing || noActivity) profitColour = 'grey';
+  else if (t.profit < 0) profitColour = 'red';
+  else if (isSummaryRange && painted(r.profit)) profitColour = painted(r.profit);
+  else if (margin == null || band == null) profitColour = 'grey';
+  else profitColour = margin < band ? 'orange' : 'green';
 
   // Leads (only for clients whose leads are loaded into raw_current)
   const leads = hasLeadSource ? { sent: t.sent, accepted: t.accepted } : null;
 
-  // Cost / profit per lead and price per lead, over the same range
+  // Cost / profit per lead and price per lead, over the same range. The spec doesn't give cost-per-lead
+  // its own cutoff, so the pair is coloured only when Summary already painted that cell.
   const cplApplies = !notApplicable(r.costPerLead);
   const costPerLead = cplApplies && leads && t.sent > 0 ? t.cost / t.sent : null;
   const pricePerLead = cplApplies && leads && t.sent > 0 && (rule === 'ppl' || rule === 'reported') && t.revenue > 0 ? t.revenue / t.sent : null;
-  const cplColour = costPerLead == null || pricePerLead == null ? 'grey'
-    : costPerLead > pricePerLead ? 'red' : costPerLead > pricePerLead * (1 - band) ? 'orange' : 'green';
+  const cplColour = costPerLead == null || pricePerLead == null ? null : (isSummaryRange ? painted(r.costPerLead) : null);
   const pplApplies = !notApplicable(r.profitPerLead);
-  const profitPerLead = pplApplies && leads && t.sent > 0 ? t.profit / t.sent : null;
+  const profitPerLead = pplApplies && leads && t.sent > 0 && !t.revenueMissing ? t.profit / t.sent : null;
 
   // Replacement rate, first source that has a value: Summary column T ("Replacement rate MTD
   // (returned / sent)", month to date only), raw_current leads_returned ÷ leads_sent, then Mark's
@@ -494,8 +498,17 @@ function clientRow(r, rows, ctx) {
   if (replApplies && isSummaryRange && r.replacement.value != null) { replacement = r.replacement.value; replSource = 'Summary column T'; }
   else if (replApplies && retRows.length && t.sent > 0) { replacement = retRows.reduce((a, x) => a + x.returned, 0) / t.sent; replSource = 'raw_current leads_returned ÷ leads_sent'; }
   else if (replApplies && pack && pack.refundRate != null) { replacement = pack.refundRate; replSource = 'from_mark_ppl Refund rate'; }
-  const replColour = replacement == null ? 'grey'
-    : replacement > (settings.maxReplacement ?? 0.2) ? 'red' : replacement >= (settings.orangeReplacement ?? 0.15) ? 'orange' : 'green';
+  // Settings B4: orange at or above. B3: red above. Summary's painted colour wins when it has one.
+  // null = this metric doesn't apply. grey = it applies and we can't colour it.
+  let replColour = null;
+  if (replApplies && replacement == null) replColour = 'grey';
+  else if (replApplies) {
+    if (isSummaryRange && painted(r.replacement)) replColour = painted(r.replacement);
+    else if (settings.maxReplacement == null || settings.orangeReplacement == null) replColour = 'grey';
+    else if (replacement > settings.maxReplacement) replColour = 'red';
+    else if (replacement >= settings.orangeReplacement) replColour = 'orange';
+    else replColour = 'green';
+  }
 
   // Cost per case: the QMVA / signed-case counts only exist on Summary, so the value is Summary's,
   // shown only when the page range is Summary's own range.
@@ -504,21 +517,41 @@ function clientRow(r, rows, ctx) {
   const targetApplies = !notApplicable(r.target);
   const target = tSet && tSet.targetCostPerCase != null ? tSet.targetCostPerCase : (targetApplies ? r.target.value : null);
   const pricePerCase = tSet && tSet.pricePerCase != null ? tSet.pricePerCase : null; // Settings price_per_case
-  const caseColour = costPerCase == null || target == null ? 'grey'
-    : costPerCase > target ? 'red' : costPerCase > target * (1 - band) ? 'orange' : 'green';
+  // Orange "above 85% of target" is one minus Settings B2 (the 15% margin band). No second cutoff
+  // is hardcoded. No target, or no case cost, is grey even if Summary painted the cell.
+  const caseCut = band == null ? null : 1 - band;
+  let caseColour = null;
+  if (caseApplies && (costPerCase == null || target == null)) caseColour = 'grey';
+  else if (caseApplies) {
+    if (isSummaryRange && painted(r.costPerCase)) caseColour = painted(r.costPerCase);
+    else if (caseCut == null) caseColour = 'grey';
+    else if (costPerCase > target) caseColour = 'red';
+    else if (costPerCase > target * caseCut) caseColour = 'orange';
+    else caseColour = 'green';
+  }
 
-  // Status starts from Summary's own "STATUS (worst metric)" (column U) — not recalculated here.
-  // Two overrides so it can never show green on missing data: grey if replacement, cost per case
-  // or target is missing; red (Off Track) whenever the client is losing money.
+  // Client colour = worst metric. Red wins when the client is losing money. Grey wins when a
+  // required figure or target is missing (never green). Otherwise the worse of the metric colours
+  // and Summary's own "STATUS (worst metric)".
   const missing = [];
+  if (t.revenueMissing) missing.push('revenue');
   if (replApplies && replacement == null) missing.push('replacement rate');
   if (caseApplies && costPerCase == null) missing.push(isWalker ? 'cost per QMVA' : 'cost per signed case');
   if (targetApplies && target == null) missing.push('target');
   if (!rows.length) missing.push('no rows in range');
+  const rank = { red: 3, orange: 2, green: 1 };
+  const worst = (cols) => cols.filter((c) => rank[c]).sort((a, b) => rank[b] - rank[a])[0] || 'grey';
   let status, statusNote;
-  if (t.profit < 0) { status = 'red'; statusNote = 'Losing money in this range'; }
-  else if (missing.length) { status = 'grey'; statusNote = 'Missing: ' + missing.join(', '); }
-  else { status = r.status; statusNote = r.status === 'grey' ? 'No status on Summary' : ''; }
+  const unclassified = [profitColour, replColour, caseColour].includes('grey');
+  if (t.revenueMissing || noActivity) { status = 'grey'; statusNote = t.revenueMissing ? 'Revenue missing for this range' : 'No rows in this range'; }
+  else if (t.profit < 0) { status = 'red'; statusNote = missing.length ? 'Losing money. Missing: ' + missing.join(', ') : 'Losing money in this range'; }
+  else if (missing.length || unclassified) { status = 'grey'; statusNote = missing.length ? 'Missing: ' + missing.join(', ') : 'A cutoff or colour is missing on Settings'; }
+  else {
+    const fromMetrics = worst([profitColour, replColour, caseColour, cplColour]);
+    const fromSheet = isSummaryRange && rank[r.status] ? r.status : null;
+    status = fromSheet && rank[fromSheet] > rank[fromMetrics] ? fromSheet : fromMetrics;
+    statusNote = status === 'grey' ? 'No status on Summary' : '';
+  }
 
   return {
     key: r.key, sheetName: r.client, name: dn.name, line: dn.line, state: r.state, dealType: r.dealType, href: clientHref(r.key),
@@ -545,7 +578,7 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
   const summary = parseSummary(grid, warnings);
   const raw = parseRaw(rawRows, warnings);
   const packs = parsePacks(packRows, warnings);
-  const band = settings.orangeBand != null ? settings.orangeBand : 0.15;
+  const band = settings.orangeBand;
   const today = pacificParts(new Date(nowMs)).date;
   const yesterday = addDaysIso(today, -1);
   const rawLatest = raw.reduce((m, r) => (r.date > m && r.date <= yesterday ? r.date : m), '');
@@ -559,9 +592,10 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
     if (bad.length) warnings.push('Summary J/K/L do not read as revenue/cost/profit on: ' + bad.map((r) => r.client).join(', '));
   }
 
-  const active = summary.rows.filter((r) => r.state && !/^unmapped/i.test(r.client));
-  // Hidden: Summary rows with a blank State (column X) — inactive, paused or catch-all.
-  const hidden = summary.rows.filter((r) => !r.state || /^unmapped/i.test(r.client)).map((r) => ({ client: r.client, row: r.sheetRow, why: r.statusNote || 'No state on Summary' }));
+  const inactiveRow = (r) => !r.state || /^unmapped/i.test(r.client) || /^(inactive|paused|hidden)$/i.test(String(r.statusText || '').trim());
+  const active = summary.rows.filter((r) => !inactiveRow(r));
+  // Hidden: blank State, an Unmapped catch-all, or a status of inactive / paused / hidden.
+  const hidden = summary.rows.filter(inactiveRow).map((r) => ({ client: r.client, row: r.sheetRow, why: r.statusNote || r.statusText || 'No state on Summary' }));
   const activeKeys = new Set(active.map((r) => norm(r.key)));
   const hasLeadSource = (key) => raw.some((x) => norm(x.client) === norm(key) && (/lead prosper/i.test(x.source) || x.sent > 0));
   const unmappedKeys = [...new Set(daily.filter((d) => !activeKeys.has(norm(d.client))).map((d) => d.client))];
@@ -580,7 +614,8 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
       const pack = packs.find((x) => norm(x.client) === norm(r.key) && (!x.state || norm(x.state) === norm(r.state)))
         || packs.find((x) => norm(r.client).startsWith(norm(x.client)) && (!x.state || norm(x.state) === norm(r.state))) || null;
       const c = clientRow(r, rows, { settings, band, isSummaryRange, hasLeadSource: hasLeadSource(r.key), pack });
-      if (c.isPack) c.pack = pack ? { delivered: pack.delivered, packSize: pack.packSize, remaining: pack.remaining, pace: pack.pace, flag: pack.flag } : null;
+      c.state = canonicalState(c.state) || 'Unmapped';
+      if (c.isPack) c.pack = pack ? { delivered: pack.delivered, packSize: pack.packSize, remaining: pack.remaining, pctDelivered: pack.pctDelivered, pace: pack.pace, flag: pack.flag } : null;
       return c;
     });
     // Raw rows for clients not on Summary still count, in their own "Unmapped" group, so the
@@ -589,17 +624,22 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
       const rows = daily.filter((d) => inRange(d) && d.client === key);
       if (!rows.length) continue;
       const t = sumRows(rows);
-      clients.push({ key, sheetName: key, name: key, line: 'Not on Summary', state: 'Unmapped', status: t.profit < 0 ? 'red' : 'grey', statusNote: 'Client not on the Summary tab', revenue: t.revenue, cost: t.cost, profit: t.profit, margin: t.margin, profitColour: t.profit < 0 ? 'red' : 'grey', leads: t.sent ? { sent: t.sent, accepted: t.accepted } : null, caseLabel: 'Cost per signed case', rows: rows.length });
+      clients.push({ key, sheetName: key, name: key, line: 'Not on Summary', state: 'Unmapped', status: t.profit < 0 ? 'red' : 'grey', statusNote: 'Client not on the Summary tab', revenue: t.revenue, cost: t.cost, profit: t.profit, margin: t.margin, profitColour: t.profit < 0 && !t.revenueMissing ? 'red' : 'grey', revenueMissing: t.revenueMissing, leads: t.sent ? { sent: t.sent, accepted: t.accepted } : null, caseLabel: 'Cost per signed case', rows: rows.length });
     }
-    const order = STATE_ORDER.concat([...new Set(clients.map((c) => c.state))].filter((s) => !STATE_ORDER.includes(s)));
+    const extras = [...new Set(clients.map((c) => c.state))].filter((s) => !STATE_ORDER.includes(s) && s !== 'Unmapped').sort();
+    const order = STATE_ORDER.filter((s) => s !== 'NW').concat(extras, ['NW', 'Unmapped']);
+    // Subtotals add dollars and leads from rows we can actually price. A client with no rows, or
+    // with revenue we can't price, stays in the group (grey) and is not added in as $0.
+    const moneyRows = (cs) => cs.filter((c) => c.rows > 0 && !c.revenueMissing);
     const groups = order.map((state) => {
       const cs = clients.filter((c) => c.state === state);
       if (!cs.length) return null;
-      const revenue = cs.reduce((a, c) => a + c.revenue, 0), cost = cs.reduce((a, c) => a + c.cost, 0), profit = cs.reduce((a, c) => a + c.profit, 0);
+      const summed = moneyRows(cs);
+      const revenue = summed.reduce((a, c) => a + c.revenue, 0), cost = summed.reduce((a, c) => a + c.cost, 0), profit = summed.reduce((a, c) => a + c.profit, 0);
       const withLeads = cs.filter((c) => c.leads);
       return {
         state, label: STATE_LABELS[state] || state, clients: cs,
-        subtotal: { revenue, cost, profit, margin: revenue > 0 ? profit / revenue : null, incomplete: cs.some((c) => c.revenueMissing),
+        subtotal: { revenue, cost, profit, margin: revenue > 0 ? profit / revenue : null, hasData: summed.length > 0, incomplete: cs.some((c) => c.revenueMissing),
           leads: withLeads.length ? { sent: withLeads.reduce((a, c) => a + c.leads.sent, 0), accepted: withLeads.reduce((a, c) => a + c.leads.accepted, 0) } : null },
       };
     }).filter(Boolean);
@@ -607,11 +647,13 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
     const withMargin = (x) => ({ ...x, margin: x.revenue > 0 ? x.profit / x.revenue : null });
     const statusCounts = { red: 0, orange: 0, green: 0, grey: 0 };
     for (const c of clients) statusCounts[c.status]++;
+    const counted = clients.filter((c) => c.rows > 0 && !c.revenueMissing);
+    const totalOf = (f) => withMargin(tot((c) => counted.includes(c) && f(c)));
     periods[k] = {
-      ...p, isSummaryRange,
-      walkerPpl: withMargin(tot((c) => groupOf(c.key) === 'walkerPpl')), walkerAgency: withMargin(tot((c) => groupOf(c.key) === 'walkerAgency')),
-      other: withMargin(tot((c) => groupOf(c.key) === 'other')), total: withMargin(tot(() => true)),
-      byState: groups.map((g) => ({ state: g.state, label: g.label, profit: g.subtotal.profit })),
+      ...p, isSummaryRange, hasData: counted.length > 0,
+      walkerPpl: totalOf((c) => groupOf(c.key) === 'walkerPpl'), walkerAgency: totalOf((c) => groupOf(c.key) === 'walkerAgency'),
+      other: totalOf((c) => groupOf(c.key) === 'other'), total: totalOf(() => true),
+      byState: groups.map((g) => ({ state: g.state, label: g.label, profit: g.subtotal.profit, margin: g.subtotal.margin, hasData: g.subtotal.hasData })),
       groups, statusCounts,
     };
   }
@@ -643,8 +685,12 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
     generatedAt: new Date(nowMs).toISOString(), today, yesterday,
     range: { start: periodDefs.mtd.start, end, basis: RANGE_END === 'raw' ? 'raw_current' : 'Summary' },
     summaryWindow, rawLatest,
-    settings: { orangeBand: band, maxReplacement: settings.maxReplacement, orangeReplacement: settings.orangeReplacement },
-    periods, freshness: freshness(raw, nowMs, summary.dataThrough), checks, detail, hidden,
+    settings: {
+      orangeBand: settings.orangeBand, maxReplacement: settings.maxReplacement, orangeReplacement: settings.orangeReplacement,
+      // 85% of target when B2 is 15%. Kept on the payload so the legend quotes the sheet, not a constant.
+      caseOrangeOfTarget: settings.orangeBand == null ? null : 1 - settings.orangeBand,
+    },
+    periods, freshness: freshness(raw, nowMs, summary.dataThrough), checks, detail, hidden, warnings,
   };
 }
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -661,7 +707,6 @@ async function readSheet() {
       return await Promise.all([
         summaryGrid(),
         batchValues(SHEET_ID, ["'Settings'!A1:H80", "'raw_current'!A1:N6000", "'from_mark_ppl'!A1:Z300"]),
-        agencyBalance(),
       ]);
     } catch (err) {
       if (attempt >= 3) throw err;
@@ -674,9 +719,9 @@ async function poll() {
   if (polling) return;
   polling = true;
   try {
-    const [grid, values, agency] = await readSheet();
+    const [grid, values] = await readSheet();
     const [settingsRows, rawRows, packRows] = values;
-    cache = { ...build({ grid, settingsRows, rawRows, packRows }), agency };
+    cache = build({ grid, settingsRows, rawRows, packRows });
     rawForFreshness = parseRaw(rawRows, []);
     summaryThrough = cache.freshness.summaryThrough;
     lastError = null; lastGoodAt = Date.now(); failingSince = null;

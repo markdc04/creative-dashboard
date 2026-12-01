@@ -1,22 +1,21 @@
 // Which Sasooness lead is PPL (Washington) vs Agency (Arizona).
 //
-// PPL when the lead came in on the Lead Prosper WA or OG WA intake, OR its CRM marketing
-// source is LS045 (the WA source). That second path is what catches the leads the intake
-// tabs miss or misfile: Patrick Taylor Lee (same email as Angela Baxley, different phone, so
-// the two rows stay separate and his has no intake channel), Christopher Noel Kycek (the
-// W2 WA landing page dropped him on the OG tab 11/7–11/12), and Cloud George Joseph Duran
-// (CRM only, no intake row).
+// Every lead on the Lead Prosper WA or OG WA intake is PPL, for the lead count and for
+// signed cases, no matter what State or Case Location says. That is the whole of those two
+// tabs (66 + 43). Rowland Hazard Keith is CA/CA and still PPL, because he is on the
+// Lead Prosper WA tab.
 //
-// A lead that qualifies that way still is not a WA case when its case location is a state
-// other than Washington. Rowland Hazard Keith is LS045 on the Lead Prosper WA intake with
-// State/Case Location CA/CA, so he stays in Agency. State by itself is not the test: this
-// CRM defaults State to CA, including on real WA intakes whose case location is blank or
-// WA, and "State = WA" alone would also pull in three LS004 OG rejects (Raynold Maloney,
-// Oswald George, Howard Smith). "Outside our jurisdictions" shares the case-location column
-// but is a rejection note, not a state, so it does not move a WA-intake lead to Agency.
+// LS045 is the Washington marketing source. A lead with that source and no WA intake
+// channel is also PPL when the case is in Washington: Christopher Noel Kycek (misrouted
+// onto the OG tab), Patrick Taylor Lee (same email as Angela Baxley, different phone, so
+// he never took her intake channel; case location WA), Cloud George Joseph Duran (CRM
+// only, WA/WA), and Robert M Plank (CRM only, WA/WA). A non-WA case location, or State=CA
+// with a blank case location, stays Agency — that blank is the CRM default, and it is how
+// the California test rows are filed. State = WA is not enough on its own for an LS004 OG
+// lead (Raynold Maloney, Oswald George, Howard Smith).
 //
-// The dashboard page inlines nothing of its own — app.js calls SasoonessProgram.programOf.
-// Node (the sheet sync, the client view, and the LS045 channel fill) requires this file.
+// The dashboard page calls SasoonessProgram.programOf. Node (the sheet sync, the client
+// view, and the LS045 channel fill) requires this file.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -35,17 +34,15 @@
   }
   function programOf(l) {
     const lead = l || {};
-    const channelWa = lead.channel === 'Lead Prosper WA' || lead.channel === 'OG WA';
-    const sourceWa = place(lead.marketingSource) === 'LS045';
-    if (channelWa) return isNonWaState(lead.caseLocation) ? 'agency' : 'ppl';
-    if (!sourceWa) return 'agency';
-    // No WA intake. LS045 still counts when the case is in Washington. A non-WA state
-    // with no WA case location is the only location on the row (CRM-only California
-    // rejects and test leads), so those stay Agency. A blank location keeps the source.
+    // The WA intake tabs are the program. Location never moves one of these leads out.
+    if (lead.channel === 'Lead Prosper WA' || lead.channel === 'OG WA') return 'ppl';
+    if (place(lead.marketingSource) !== 'LS045') return 'agency';
+    // No WA intake. LS045 counts when State or Case Location is Washington.
+    // Case location in another state does not. State=CA with a blank case location
+    // is the CRM default (test rows and California rejects), not a WA case.
     if (isNonWaState(lead.caseLocation)) return 'agency';
     if (isWaPlace(lead.state) || isWaPlace(lead.caseLocation)) return 'ppl';
-    if (isNonWaState(lead.state)) return 'agency';
-    return 'ppl';
+    return 'agency';
   }
   return { programOf };
 });

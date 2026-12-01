@@ -168,8 +168,9 @@
   const STATUS_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
   // Two buckets, not three: Agency is AZ (the Main Landing Page's own campaigns plus Lead Prosper
   // leads from the Walker Agency AZ campaign, combined) and PPL is Washington. Who counts as PPL
-  // lives in program.js (WA intake channel or marketing source LS045, unless the case location
-  // is another state). Agency carries both kinds of spend at once — its own Google/Meta campaigns
+  // lives in program.js: every Lead Prosper WA and OG WA lead, plus an LS045 lead with no WA
+  // intake whose case is in Washington. Agency carries both kinds of spend at once — its own
+  // Google/Meta campaigns
   // (attributed by l.campaign, so only the Main-Landing-Page leads pick it up) and the Walker
   // partner deduction (attributed by l.origin, so only the Lead Prosper AZ leads pick it up).
   // PPL never has its own campaign spend, only the Walker deduction.
@@ -177,9 +178,9 @@
     { key: 'agency', label: 'Agency (AZ)', short: 'Agency' },
     { key: 'ppl', label: 'PPL (WA)', short: 'PPL' },
   ];
-  // sasooness-public/program.js — channel Lead Prosper WA / OG WA, or marketing source LS045,
-  // unless the case location is a state other than Washington. Needs marketingSource, state,
-  // and caseLocation on each lead from /sasooness-api/data.
+  // sasooness-public/program.js. A Lead Prosper WA or OG WA channel is always PPL. An LS045
+  // lead with no WA channel is PPL when the case is in Washington. Needs marketingSource,
+  // state, and caseLocation on each lead from /sasooness-api/data.
   const programOf = SasoonessProgram.programOf;
   // Only Lead Prosper WA leads are bought per lead ($425 each, counted toward invoices).
   const isLpWa = (l) => l.channel === 'Lead Prosper WA';
@@ -1337,7 +1338,7 @@
     note.hidden = false;
     note.innerHTML = sel === 'agency'
       ? '<strong>Agency</strong> combines the Main Landing Page&rsquo;s own campaigns with Lead Prosper leads from the Walker Agency AZ campaign &mdash; both are the AZ side of the business. The spend chart and campaign table below cover the Main Landing Page only; Lead Prosper AZ leads have no campaign of their own, only Sasooness&rsquo;s share of Walker&rsquo;s shared spend (see below).'
-      : '<strong>PPL</strong> means the Pay Per Lead model for Washington — Lead Prosper WA, OG WA, and marketing source LS045. A case located in another state stays in Agency. Ad spend here is Sasooness’s share of Walker’s shared campaign, not our own ad account.';
+      : '<strong>PPL</strong> means the Pay Per Lead model for Washington. Every Lead Prosper WA and OG WA lead is included. An LS045 lead that missed those tabs counts when the case is in Washington. Ad spend here is Sasooness’s share of Walker’s shared campaign, not our own ad account.';
   }
 
   // ================= lead details table (secondary) =================

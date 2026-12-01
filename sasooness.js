@@ -191,10 +191,10 @@ function mergeLeads(intakeSets, rowsB) {
     if (l.channel) continue;
     const mapped = SOURCE_CODES[String(l.marketingSource || '').trim().toUpperCase()];
     if (!mapped) continue;
-    // Give a CRM-only LS045 lead the OG WA channel only when it is actually a WA case.
-    // programOf() is called before the channel is set, so a State=CA / blank case location
-    // row stays unchannelled and Agency. Patrick Taylor Lee (case location WA) and Cloud
-    // George Joseph Duran (State and case location WA) do get the channel.
+    // Give a CRM-only LS045 lead the OG WA channel only when programOf() already calls it
+    // PPL (the case is in Washington). A State=CA / blank case location row stays
+    // unchannelled. Patrick Taylor Lee, Cloud George Joseph Duran, and Robert M Plank get
+    // the channel. Kycek already has the OG channel, so this loop leaves him alone.
     if (mapped === 'OG WA' && programOf(l) !== 'ppl') continue;
     l.channel = mapped;
   }

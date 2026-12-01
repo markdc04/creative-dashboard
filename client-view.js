@@ -73,10 +73,11 @@ function sasoonessFinancials(data) {
 
 // Sasooness's client view, built only from their own workbook: the lead list from the Lead
 // Tracker tab (one row per lead, as the sheet has it) and every tile number from the 2026 tab's
-// weekly rows, so what the client sees matches the sheet they already read. The lead's program
-// is the same PPL rule as the internal dashboard (LS045, unless the case location is another
-// state — the tracker rows have no intake channel). Weekly tile numbers still come from the
-// 2026 tab, not from this split.
+// weekly rows, so what the client sees matches the sheet they already read. Tracker rows have
+// no intake channel, so programOf's LS045 path applies: a Washington case location counts as
+// PPL, and a non-WA case location (Rowland Hazard Keith, CA/CA) stays Agency here even though
+// the internal dashboard keeps him in PPL via the Lead Prosper WA tab. Weekly tile numbers
+// still come from the 2026 tab, not from this split.
 function sasoonessClientData(sheet) {
   const leads = (sheet.trackerRows || [])
     .filter((r) => (r['Full Name'] || r['Email'] || r['Mobile Phone'] || '').trim())

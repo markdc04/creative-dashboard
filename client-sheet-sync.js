@@ -349,7 +349,8 @@ function b2bSheets(data) {
     const qualified = ls.filter(isQualified).length;
     const won = leads.filter((l) => isWon(l) && inK(l.closeDate || l.date, k));
     const revenue = won.reduce((a, l) => a + (B2B_DEAL_VALUES[(l.name || '').trim().toLowerCase()] || 0), 0);
-    const paidQualified = ls.filter((l) => isQualified(l) && isPaid(l)).length;
+    const fromEarlier = (l) => k !== 'all' && !!l.firstDate && l.firstDate.slice(0, 7) < k; // same rule as b2b-public/app.js
+    const paidQualified = ls.filter((l) => isQualified(l) && isPaid(l) && !fromEarlier(l)).length;
     return { leads: ls.filter(isPaid).length, spend, qualified, paidQualified, won, revenue };
   };
   const cols = (m) => [
@@ -357,7 +358,7 @@ function b2bSheets(data) {
     ['Ad Spent', money(m.spend)],
     ['CPL', m.leads ? money(m.spend / m.leads) : dash],
     ['Qualified Leads', m.qualified],
-    ['Cost / Qualified Lead', m.paidQualified ? money(m.spend / m.paidQualified) : dash],
+    ['Cost / Qualified Lead', m.paidQualified ? money(m.spend / m.paidQualified) : m.qualified ? money(0) : dash],
     ['Closed Deals', m.won.length],
     ['Revenue', money(m.revenue)],
     ['Closed With', m.won.map((l) => l.firmName || l.name).join(', ') || dash],

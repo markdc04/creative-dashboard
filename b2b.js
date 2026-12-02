@@ -16,6 +16,7 @@ const { getB2BXRows } = require('./x-spend');
 
 const PIPELINE_DOC_ID = '1sJod1nVa3bA6sQiQtVMhi2mWvmlQVNwAZZBQFLiJ2J0';
 const PIPELINE_GID = '673977822'; // "B2B GHL Synced"
+const FIRST_ATTRIBUTION_GID = '0'; // "B2B decending" - its Date is the lead's first attribution
 
 let cache = { leads: [], leadsDaily: [], adSpendDaily: [], adSpendByAdName: [], adSpendByAdNameDaily: [], ads: [], updatedAt: null };
 
@@ -41,6 +42,7 @@ function parseLeads(csv) {
     if (!date) continue;
     if (id) seenIds.add(id);
     leads.push({
+      id,
       date,
       name: (r['Name'] || '').trim(),
       firmName: (r['Firm Name'] || '').trim(),
@@ -61,6 +63,18 @@ function parseLeads(csv) {
   return leads;
 }
 
+// GHL Contact ID -> earliest date on the first-attribution tab.
+function parseFirstDates(csv) {
+  const first = new Map();
+  for (const r of parseCSV(csv)) {
+    const id = (r['GHL Contact ID'] || '').trim();
+    const date = leadDate(r['Date']);
+    if (id && date && (!first.has(id) || date < first.get(id))) first.set(id, date);
+  }
+  return first;
+}
+let firstDates = new Map(); // last known-good, so a failed fetch doesn't drop the notes
+
 function dailyCounts(leads) {
   const byDate = new Map();
   for (const l of leads) byDate.set(l.date, (byDate.get(l.date) || 0) + 1);
@@ -69,12 +83,20 @@ function dailyCounts(leads) {
 
 async function pollAll() {
   try {
-    const [pipelineCsv, metaRows, xRows] = await Promise.all([
+    const [pipelineCsv, firstCsv, metaRows, xRows] = await Promise.all([
       fetchText(csvUrl(PIPELINE_GID, PIPELINE_DOC_ID)),
+      fetchText(csvUrl(FIRST_ATTRIBUTION_GID, PIPELINE_DOC_ID)).catch(() => ''),
       getB2BMetaRows(),
       getB2BXRows(),
     ]);
-    const leads = parseLeads(pipelineCsv);
+    const parsedFirst = parseFirstDates(firstCsv);
+    if (parsedFirst.size >= 20) firstDates = parsedFirst;
+    // firstDate is only set when the first attribution is earlier than the lead's date. The contact
+    // ID is only used for this match and isn't sent to the page.
+    const leads = parseLeads(pipelineCsv).map(({ id, ...l }) => {
+      const first = firstDates.get(id);
+      return { ...l, firstDate: first && first < l.date ? first : null };
+    });
     // A broken export (sharing turned off, formula error) comes back tiny or as HTML — keep the
     // last good data rather than blanking the page.
     if (leads.length >= 20) cache.leads = leads;

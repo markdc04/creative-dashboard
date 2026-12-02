@@ -356,9 +356,9 @@ function b2bSheets(data) {
   const cols = (m) => [
     ['Leads', m.leads],
     ['Ad Spent', money(m.spend)],
-    ['CPL', m.paidLeads ? money(m.spend / m.paidLeads) : m.leads ? money(0) : dash],
+    ['CPL', m.paidLeads ? money(m.spend / m.paidLeads) : dash],
     ['Qualified Leads', m.qualified],
-    ['Cost / Qualified Lead', m.paidQualified ? money(m.spend / m.paidQualified) : m.qualified ? money(0) : dash],
+    ['Cost / Qualified Lead', m.paidQualified ? money(m.spend / m.paidQualified) : dash],
     ['Closed Deals', m.won.length],
     ['Revenue', money(m.revenue)],
     ['Closed With', m.won.map((l) => l.firmName || l.name).join(', ') || dash],

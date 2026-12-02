@@ -178,7 +178,10 @@
     const paidLeads = leads.filter(isPaid).length;
     const cpl = paidLeads ? totalSpend / paidLeads : 0;
     const qualified = leads.filter(isQualified).length;
-    const paidQualified = leads.filter((l) => isQualified(l) && isPaid(l)).length;
+    // A lead first attributed before the picked dates was paid for by earlier spend, so it counts as
+    // qualified here but not in the cost per qualified lead.
+    const fromEarlier = (l) => !!(l.firstDate && state.range.start && l.firstDate < state.range.start);
+    const paidQualified = leads.filter((l) => isQualified(l) && isPaid(l) && !fromEarlier(l)).length;
     // A closed deal lands on the date its payment hit the bank. Deals won in GHL but not yet paid
     // are listed under the tile as awaiting payment, and not counted.
     const won = state.filters.kind === 'won' ? filteredLeads() : (() => { const k = f.kind; f.kind = 'won'; const w = filteredLeads(); f.kind = k; return w; })();
@@ -198,7 +201,7 @@
     ].map(tile).join('');
     $('#b2b-kpis-2').innerHTML = [
       ['Qualified Leads', fmtInt(qualified), 'leads with Status “Qualified”', 'qualified'],
-      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : '—', 'ad spent ÷ qualified leads (excl. referral & organic)', 'qualified'],
+      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : qualified ? fmtMoney(0) : '—', 'ad spent ÷ qualified leads (excl. referral, organic & earlier attribution)', 'qualified'],
       ['Closed Deals', fmtInt(won.length), [won.length ? won.map((l) => (l.firmName || l.name) + ' · paid ' + shortMd(paidDate(l))).join(', ') : 'counted once payment hits the bank', awaitingText].filter(Boolean).join(' · '), 'won'],
       ['Revenue', fmtMoney(revenue), 'payments received for closed deals', 'won'],
     ].map(tile).join('');

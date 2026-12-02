@@ -339,6 +339,7 @@ function kmSheets(data) {
 const B2B_DEAL_VALUES = { 'ruy mireles': 25000 }; // same list as b2b-public/app.js
 const isQualified = (l) => /^qualified$/i.test(l.status || '');
 const isWon = (l) => /^won\b/i.test(l.stage || '');
+const isPaid = (l) => !/^(referral|organic)$/i.test((l.utmContent || '').trim()); // same rule as b2b-public/app.js
 function b2bSheets(data) {
   const leads = data.leads || [];
   const inK = (d, k) => k === 'all' || (d || '').slice(0, 7) === k;
@@ -348,19 +349,20 @@ function b2bSheets(data) {
     const qualified = ls.filter(isQualified).length;
     const won = leads.filter((l) => isWon(l) && inK(l.closeDate || l.date, k));
     const revenue = won.reduce((a, l) => a + (B2B_DEAL_VALUES[(l.name || '').trim().toLowerCase()] || 0), 0);
-    return { leads: ls.length, spend, qualified, won, revenue };
+    const paidQualified = ls.filter((l) => isQualified(l) && isPaid(l)).length;
+    return { leads: ls.filter(isPaid).length, spend, qualified, paidQualified, won, revenue };
   };
   const cols = (m) => [
     ['Leads', m.leads],
     ['Ad Spent', money(m.spend)],
     ['CPL', m.leads ? money(m.spend / m.leads) : dash],
     ['Qualified Leads', m.qualified],
-    ['Cost / Qualified Lead', m.qualified ? money(m.spend / m.qualified) : dash],
+    ['Cost / Qualified Lead', m.paidQualified ? money(m.spend / m.paidQualified) : dash],
     ['Closed Deals', m.won.length],
     ['Revenue', money(m.revenue)],
     ['Closed With', m.won.map((l) => l.firmName || l.name).join(', ') || dash],
   ];
-  const notes = { 'Qualified Leads': 'Status “Qualified”', 'Closed Deals': 'stage “Won (Payment Received)”, by Close Date', 'Revenue': 'value of the closed deals' };
+  const notes = { 'Leads': 'excludes Referral and Organic', 'Qualified Leads': 'Status “Qualified”', 'Closed Deals': 'stage “Won (Payment Received)”, by Close Date', 'Revenue': 'value of the closed deals' };
   const first = [leads.map((l) => l.date).sort()[0], (data.adSpendDaily || []).map((r) => r.date).sort()[0]].filter(Boolean).sort()[0];
   const months = first ? monthsBetween(first.slice(0, 7), monthKeys().thisMonth) : [];
   // Ads this month: leads/qualified by UTM Content (the ad name), spend by ad name.
@@ -376,7 +378,7 @@ function b2bSheets(data) {
     overview: overviewRows((k) => cols(metrics(k)), notes),
     monthly: {
       header: ['Month', 'Leads', 'Qualified', 'Closed Deals', 'Ad Spent', 'CPL', 'Cost / Qualified', 'Revenue'],
-      rows: months.map((k) => { const m = metrics(k); return [monthLabel(k), m.leads, m.qualified, m.won.length, r2(m.spend), m.leads ? r2(m.spend / m.leads) : 0, m.qualified ? r2(m.spend / m.qualified) : 0, m.revenue]; }),
+      rows: months.map((k) => { const m = metrics(k); return [monthLabel(k), m.leads, m.qualified, m.won.length, r2(m.spend), m.leads ? r2(m.spend / m.leads) : 0, m.paidQualified ? r2(m.spend / m.paidQualified) : 0, m.revenue]; }),
       left: [1, 2], right: [4], money: [4, 5, 6, 7], pctCol: false,
     },
     leads: {

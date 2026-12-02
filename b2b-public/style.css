@@ -85,3 +85,4 @@ tr.is-selected td:first-child{box-shadow:inset 3px 0 0 var(--accent);}
 #leads-panel.is-fullscreen{position:fixed;inset:0;z-index:200;margin:0;border-radius:0;background:var(--bg);padding:20px 24px 24px;display:flex;flex-direction:column;overflow:hidden;}
 #leads-panel.is-fullscreen .table-scroll{flex:1;max-height:none;overflow:auto;}
 body.leads-full-open{overflow:hidden;}
+.date-from{display:block;margin-top:2px;font-size:10.5px;opacity:.6;white-space:nowrap;}

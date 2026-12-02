@@ -197,11 +197,11 @@
     $('#b2b-kpis').innerHTML = [
       ['Leads', fmtInt(leads.length), '', ''],
       ['Ad Spent', fmtMoney(totalSpend), f.ad ? 'this ad only' : ''],
-      ['CPL', leads.length ? fmtMoney(cpl) : '—', 'excl. referral & organic'],
+      ['CPL', paidLeads ? fmtMoney(cpl) : '—', 'excl. referral & organic'],
     ].map(tile).join('');
     $('#b2b-kpis-2').innerHTML = [
       ['Qualified Leads', fmtInt(qualified), 'leads with Status “Qualified”', 'qualified'],
-      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : qualified ? fmtMoney(0) : '—', 'ad spent ÷ qualified leads (excl. referral, organic & earlier attribution)', 'qualified'],
+      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : '—', 'ad spent ÷ qualified leads (excl. referral, organic & earlier attribution)', 'qualified'],
       ['Closed Deals', fmtInt(won.length), [won.length ? won.map((l) => (l.firmName || l.name) + ' · paid ' + shortMd(paidDate(l))).join(', ') : 'counted once payment hits the bank', awaitingText].filter(Boolean).join(' · '), 'won'],
       ['Revenue', fmtMoney(revenue), 'payments received for closed deals', 'won'],
     ].map(tile).join('');
@@ -233,7 +233,7 @@
           '<td class="name-cell">' + escapeHtml(r.adName) + '</td>' +
           '<td class="td-num num">' + fmtInt(r.leads) + '</td>' +
           '<td class="td-num num">' + fmtMoney(r.spend) + '</td>' +
-          '<td class="td-num num">' + (r.leads ? fmtMoney(r.cpl) : '—') + '</td>' +
+          '<td class="td-num num">' + (r.leads && r.spend ? fmtMoney(r.cpl) : '—') + '</td>' +
           '<td>' + (url ? '<button class="ad-link" data-ad="' + escapeHtml(r.adName) + '" title="Preview">' + escapeHtml(url) + '</button>' +
             '<a class="ad-ext" href="' + escapeHtml(url) + '" target="_blank" rel="noopener" title="Open in a new tab">&#8599;</a>' : '<span class="muted">—</span>') + '</td></tr>';
       }).join('') + '</tbody></table>';
@@ -296,7 +296,7 @@
       '<div class="panel-figs">' +
         '<div class="panel-fig"><div class="panel-fig-label">Leads</div><div class="panel-fig-value num">' + fmtInt(leads.length) + '</div></div>' +
         '<div class="panel-fig"><div class="panel-fig-label">Spend</div><div class="panel-fig-value num">' + fmtMoney(spend) + '</div></div>' +
-        '<div class="panel-fig"><div class="panel-fig-label">Cost/Lead</div><div class="panel-fig-value num">' + (leads.length ? fmtMoney(spend / leads.length) : '—') + '</div></div>' +
+        '<div class="panel-fig"><div class="panel-fig-label">Cost/Lead</div><div class="panel-fig-value num">' + (leads.length && spend ? fmtMoney(spend / leads.length) : '—') + '</div></div>' +
       '</div>' +
       (links.length ? '<div class="panel-links">' + links.map(([label, url]) => '<a href="' + escapeHtml(url) + '" target="_blank" rel="noopener">' + label + ' &#8599;</a>').join('') + '</div>' : '') +
       (posts.length > 1 ? '<div class="panel-section-title">Posts running under this ad name</div><ul class="panel-list">' +

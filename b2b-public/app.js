@@ -249,7 +249,7 @@
     // Clickable cells filter the whole page by that value (clicking it again clears the filter).
     const cell = (key, v) => v ? '<button class="cell-filter' + (state.filters[key] === v ? ' is-on' : '') + '" data-filter-' + key + '="' + escapeHtml(v) + '">' + escapeHtml(v) + '</button>' : '';
     $('#lead-detail-body').innerHTML = searched.slice(0, 500).map((l) =>
-      '<tr><td>' + escapeHtml(mdy(dateOf(l))) + '</td>' +
+      '<tr><td>' + escapeHtml(mdy(dateOf(l))) + (!won && l.firstDate ? '<span class="date-from" title="First attribution">from ' + escapeHtml(mdy(l.firstDate)) + '</span>' : '') + '</td>' +
       '<td>' + escapeHtml(l.name) + '</td>' +
       '<td>' + escapeHtml(l.firmName) + '</td>' +
       '<td>' + cell('state', l.state) + '</td>' +

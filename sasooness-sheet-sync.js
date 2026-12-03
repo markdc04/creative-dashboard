@@ -9,6 +9,7 @@
 // single always-current snapshot; the live dashboard remains the source of truth for that.
 const { writeSheetTab, upsertLineChart, setBasicFilter, boldRows } = require('./sheet-writer');
 const { programOfLead, programOfSigned } = require('./sasooness-public/program');
+const { exclusionOf } = require('./sasooness-public/replacements');
 
 const SPREADSHEET_ID = '1PCSysjKer16YHJOvLMiG8flEu4ymVjja0dxFHEYB0J0';
 const SHEET_IDS = {
@@ -71,6 +72,7 @@ function buildSummaryRows(leads, program, data) {
     for (const l of leads) {
       const f = replaceFlags(l);
       if (!f.outOfState && !f.invalidPhone) continue;
+      if (exclusionOf(l)) continue;
       flagged++;
       if (f.outOfState) outOfState++;
       if (f.invalidPhone) invalidPhone++;

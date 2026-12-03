@@ -70,28 +70,41 @@
   const PPL_INVOICE_TARGETS = [50];
   // Out-of-state and invalid-phone leads are replaced, whether or not the status says
   // Rejected (Dec 1 SOP). The rate is owed ÷ the invoice target, never more than 20%.
-  // Sasooness approved 7 replacements on invoice 1 even though 8 leads are flagged.
+  // A lead in EXCLUDED_REPLACEMENTS (replacements.js) is not owed, not listed, and not in the rate.
   const REPLACEMENT_CAP = 20;
-  const APPROVED_REPLACEMENTS = { 1: 7 };
-  function replaceFlags(l) {
+  function qualifiesForReplacement(l) {
     const reason = reasonOf(l).toLowerCase();
-    const outOfState = reason.includes('out of state');
-    const invalidPhone = reason.includes('valid phone');
-    return { outOfState, invalidPhone, flagged: outOfState || invalidPhone };
+    return { outOfState: reason.includes('out of state'), invalidPhone: reason.includes('valid phone') };
   }
-  function replacementSummary(leads, invoiceNumber) {
+  function replaceFlags(l) {
+    const q = qualifiesForReplacement(l);
+    const excluded = !!(q.outOfState || q.invalidPhone) && !!SasoonessReplacements.exclusionOf(l);
+    return {
+      outOfState: q.outOfState && !excluded,
+      invalidPhone: q.invalidPhone && !excluded,
+      flagged: (q.outOfState || q.invalidPhone) && !excluded,
+      excluded,
+    };
+  }
+  function replacementSummary(leads) {
     let outOfState = 0, invalidPhone = 0, flagged = 0;
+    const excluded = [];
     for (const l of leads) {
       const f = replaceFlags(l);
+      if (f.excluded) {
+        const row = SasoonessReplacements.exclusionOf(l);
+        excluded.push({
+          name: l.name || '', email: l.email || '', createdDate: l.createdDate || '',
+          reason: reasonOf(l), note: row ? row.note : '',
+        });
+        continue;
+      }
       if (!f.flagged) continue;
       flagged++;
       if (f.outOfState) outOfState++;
       if (f.invalidPhone) invalidPhone++;
     }
-    const approved = Object.prototype.hasOwnProperty.call(APPROVED_REPLACEMENTS, invoiceNumber)
-      ? APPROVED_REPLACEMENTS[invoiceNumber] : null;
-    const owed = approved == null ? flagged : approved;
-    return { outOfState, invalidPhone, flagged, approved, owed };
+    return { outOfState, invalidPhone, flagged, owed: flagged, excluded };
   }
   // Splits every WA intake lead since PPL_BUDGET_FROM (Lead Prosper WA and OG WA — the same
   // 109 the PPL lead total counts), in received order, into invoices of PPL_INVOICE_TARGETS
@@ -108,7 +121,7 @@
     for (let idx = 0; idx === 0 || consumed < pplLeads.length; idx++) {
       const target = PPL_INVOICE_TARGETS[idx] || PPL_INVOICE_TARGETS[PPL_INVOICE_TARGETS.length - 1];
       const leads = pplLeads.slice(consumed, consumed + target);
-      const parts = replacementSummary(leads, idx + 1);
+      const parts = replacementSummary(leads);
       invoices.push({
         invoiceNumber: idx + 1, target, leads,
         replaceable: parts.owed, rate: Math.min((parts.owed / target) * 100, REPLACEMENT_CAP),
@@ -217,21 +230,22 @@
     return m ? pplInvoices()[Number(m[1]) - 1] || null : null;
   }
   // To Replace and Replacement Rate for a set of leads. A picked invoice uses that row of the
-  // Replacements table, approved override included, so the tiles match the table. Any other
-  // range counts the leads in the range: an invoice whose leads all sit inside the range
-  // contributes its table owed (the approved number, when one is set) and its target, and
-  // leftover leads contribute their own flags. All time used to fall through to the filling
-  // invoice, which is why the rate sat at 0% for invoice 3 no matter what was selected.
+  // Replacements table, so the tiles match the table. Any other range counts the leads in the
+  // range: an invoice whose leads all sit inside the range contributes its table owed and its
+  // target, and leftover leads contribute their own flags. Excluded leads are already out of
+  // those counts. All time used to fall through to the filling invoice, which is why the rate
+  // sat at 0% for invoice 3 no matter what was selected.
   function replacementOf(leads, invoice) {
     if (invoice) {
       return {
         wholeInvoice: true, invoiceNumber: invoice.invoiceNumber, owed: invoice.replaceable,
         flagged: invoice.flagged, outOfState: invoice.outOfState, invalidPhone: invoice.invalidPhone,
-        approved: invoice.approved, rate: invoice.rate, target: invoice.target, wholeCount: 1,
+        excluded: invoice.excluded || [], rate: invoice.rate, target: invoice.target, wholeCount: 1,
       };
     }
     const set = new Set(leads || []);
     let owed = 0, flagged = 0, outOfState = 0, invalidPhone = 0, target = 0, wholeCount = 0;
+    let excluded = [];
     const covered = new Set();
     for (const inv of pplInvoices()) {
       if (!inv.leads.length || !inv.leads.every((l) => set.has(l))) continue;
@@ -241,6 +255,7 @@
       outOfState += inv.outOfState;
       invalidPhone += inv.invalidPhone;
       target += inv.target;
+      excluded = excluded.concat(inv.excluded || []);
       for (const l of inv.leads) covered.add(l);
     }
     const partial = [];
@@ -248,37 +263,41 @@
       if (covered.has(l) || programOfLead(l) !== 'ppl') continue;
       partial.push(l);
     }
-    const part = replacementSummary(partial, null);
+    const part = replacementSummary(partial);
     owed += part.flagged;
     flagged += part.flagged;
     outOfState += part.outOfState;
     invalidPhone += part.invalidPhone;
     target += partial.length;
+    excluded = excluded.concat(part.excluded || []);
     const rate = target > 0 ? Math.min((owed / target) * 100, REPLACEMENT_CAP) : 0;
     return {
       wholeInvoice: false, invoiceNumber: null, owed, flagged, outOfState, invalidPhone,
-      approved: null, rate, target, wholeCount,
+      excluded, rate, target, wholeCount,
     };
   }
   function toReplaceDisplay(rep) {
     const breakdown = rep.outOfState + ' out of state · ' + rep.invalidPhone + ' invalid phone';
-    if (rep.wholeInvoice && rep.approved != null) {
-      return { value: 'Approved ' + rep.approved, sub: rep.flagged + ' flagged · ' + breakdown };
-    }
-    return { value: rep.flagged.toLocaleString('en-US'), sub: breakdown };
+    const excluded = rep.excluded || [];
+    const title = excluded.length
+      ? 'Excluded: ' + excluded.map((e) => e.name + ' (' + e.createdDate + ', ' + e.reason + '). ' + e.note).join(' ')
+      : 'Show these leads';
+    return { value: rep.owed.toLocaleString('en-US'), sub: breakdown, title };
   }
   function replacementRateNote(rep) {
-    if (rep.wholeInvoice) {
-      const head = rep.approved != null
-        ? 'Approved ' + rep.approved + ' (' + rep.flagged + ' flagged)'
-        : rep.owed + ' to replace';
-      return head + ' on invoice ' + rep.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%';
-    }
+    if (rep.wholeInvoice) return rep.owed + ' to replace on invoice ' + rep.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%';
     const where = rep.wholeCount
       ? ' across ' + rep.wholeCount + ' invoice' + (rep.wholeCount === 1 ? '' : 's')
       : ' in this range';
-    const extra = rep.owed !== rep.flagged ? ' (' + rep.flagged + ' flagged)' : '';
-    return rep.owed + ' to replace' + extra + where + ', capped at ' + REPLACEMENT_CAP + '%';
+    return rep.owed + ' to replace' + where + ', capped at ' + REPLACEMENT_CAP + '%';
+  }
+  function replaceSubHtml(rep) {
+    const link = (key, text) => '<button type="button" class="kpi-sub-link' + (state.filters.replaceReason === key ? ' is-active' : '') + '" data-replace-part="' + key + '">' + text + '</button>';
+    return link('out', rep.outOfState + ' out of state') + ' · ' + link('phone', rep.invalidPhone + ' invalid phone');
+  }
+  function scrollToLeads() {
+    const panel = $('#lead-details-panel');
+    if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   // Splits a combined budget pool into what's left of the earlier tranche(s) vs. the later
   // top-up, assuming spend draws down the earlier money first (FIFO) — so the newer tranche only
@@ -564,6 +583,7 @@
       if (f.campaign && skip !== 'campaign' && (l.campaign || NO_CAMPAIGN) !== f.campaign) return false;
       if (f.program && skip !== 'program' && programFn(l) !== f.program) return false;
       if (f.reason && skip !== 'reason' && reasonOf(l) !== f.reason) return false;
+      if (f.replaceReason === 'all' && skip !== 'replace' && skip !== 'summary' && !replaceFlags(l).flagged) return false;
       if (f.replaceReason === 'out' && skip !== 'replace' && skip !== 'summary' && !replaceFlags(l).outOfState) return false;
       if (f.replaceReason === 'phone' && skip !== 'replace' && skip !== 'summary' && !replaceFlags(l).invalidPhone) return false;
       if (platformOf && platformOf.get(l.campaign) !== f.platform) return false;
@@ -624,7 +644,7 @@
     if (name === 'campaign') return 'Campaign: ' + (value === NO_CAMPAIGN ? 'No campaign tag' : value);
     if (name === 'program') return 'Program: ' + programLabel(value);
     if (name === 'reason') return 'Rejected: ' + value;
-    if (name === 'replaceReason') return value === 'out' ? 'Out of state' : value === 'phone' ? 'Invalid phone' : value;
+    if (name === 'replaceReason') return value === 'all' ? 'To replace' : value === 'out' ? 'Out of state' : value === 'phone' ? 'Invalid phone' : value;
     return 'Platform: ' + value;
   }
   function renderFilterBar() {
@@ -705,6 +725,7 @@
     const conversionRate = total > 0 ? (signed / total) * 100 : 0;
     const program = state.filters.program;
     let tiles;
+    let replaceView = null;
 
     if (program === 'ppl') {
       // WA leads don't come from our own ad account, but Walker's shared campaign deduction
@@ -712,7 +733,8 @@
       // Budget Left stays on the invoice the range ends in. To Replace and Replacement Rate
       // follow the selected invoice, or the leads in the range when no invoice is picked.
       const pplInvoice = pplCurrentInvoice(state.range.end);
-      const rep = replacementOf(leads, selectedInvoice());
+      replaceView = replacementOf(leads, selectedInvoice());
+      const rep = replaceView;
       const toReplace = toReplaceDisplay(rep);
       // Two kinds of WA lead: Lead Prosper WA (bought at $425 each) and OG WA (our own W2 WA
       // Google campaign, paid for by its ad spend). Revenue is what the WA budget is drawn by:
@@ -738,7 +760,7 @@
         ['leads', 'Total Leads', total.toLocaleString('en-US'), ogCount ? lpCount + ' Lead Prosper + ' + ogCount + ' OG WA' : programLabel(program) + ' program', 'Click to clear the filters'],
         ['signed', 'Signed Cases', signed.toLocaleString('en-US'), 'signed up in this range', 'Click to show only signed cases'],
         ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date) ÷ leads (by created date)', ''],
-        ['', 'To Replace', toReplace.value, toReplace.sub, ''],
+        ['replace', 'To Replace', toReplace.value, toReplace.sub, toReplace.title],
         ['', 'Replacement Rate', pct(rep.rate), replacementRateNote(rep), ''],
         ['', 'Revenue', money(revenue), '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads', ''],
         ['', 'Ad Spent', adSpent ? money(adSpent) : dash, waOwn ? money(walkerSpent) + ' Walker’s campaign + ' + money(waOwn) + ' our W2 WA ads' : 'already spent in Walker’s campaign on these leads', ''],
@@ -825,10 +847,14 @@
     const overrideOf = (label, layout) => (layout && layout.titles && layout.titles[label]) || {};
     const tileHtml = (layout) => ([key, label, value, sub, hint]) => {
       const o = overrideOf(label, layout);
-      return '<div class="kpi' + (key ? ' is-clickable' : '') + (key === 'signed' || label === 'Profit' ? ' kpi--highlight' : '') + (key === 'signed' && state.filters.status === SIGNED ? ' is-selected' : '') + '"' + (key ? ' data-tile="' + key + '" title="' + hint + '"' : '') + '>' +
+      const selected = (key === 'signed' && state.filters.status === SIGNED) || (key === 'replace' && state.filters.replaceReason === 'all');
+      const subHtml = key === 'replace' && replaceView
+        ? '<div class="kpi-sub">' + replaceSubHtml(replaceView) + '</div>'
+        : (sub || o.sub ? '<div class="kpi-sub">' + escapeHtml(o.sub || sub) + '</div>' : '');
+      return '<div class="kpi' + (key ? ' is-clickable' : '') + (key === 'signed' || label === 'Profit' ? ' kpi--highlight' : '') + (selected ? ' is-selected' : '') + '"' + (key ? ' data-tile="' + key + '" title="' + escapeHtml(hint || '') + '"' : '') + '>' +
         '<div class="kpi-label">' + escapeHtml(o.title || label) + '</div>' +
         '<div class="kpi-value num">' + value + '</div>' +
-        (sub || o.sub ? '<div class="kpi-sub">' + escapeHtml(o.sub || sub) + '</div>' : '') + '</div>';
+        subHtml + '</div>';
     };
 
     // An admin-chosen tile order/hidden-set/renaming (or the working copy while Mark is editing)
@@ -1327,7 +1353,7 @@
       if (!pplView) return '<td class="td-num num">' + rejectedCount(list).toLocaleString('en-US') + '</td>';
       if (key !== 'ppl') return '<td class="td-num num">—</td>';
       const shown = toReplaceDisplay(replacementOf(list, selectedInvoice()));
-      return '<td class="td-num"><div class="num">' + escapeHtml(shown.value) + '</div><div class="panel-sub">' + escapeHtml(shown.sub) + '</div></td>';
+      return '<td class="td-num" title="' + escapeHtml(shown.title) + '"><div class="num">' + escapeHtml(shown.value) + '</div><div class="panel-sub">' + escapeHtml(shown.sub) + '</div></td>';
     };
     const line = (key, list) => {
       const signed = signedGroups.get(key).length;
@@ -1562,10 +1588,11 @@
   }
   function renderReplaceChips() {
     const cur = state.filters.replaceReason || '';
-    const opts = [['', 'All'], ['out', 'Out of state'], ['phone', 'Invalid phone']];
-    const html = opts.map(([key, label]) =>
+    const opts = [['', 'All'], ['all', 'To replace'], ['out', 'Out of state'], ['phone', 'Invalid phone']];
+    let html = opts.map(([key, label]) =>
       '<button type="button" class="chip' + (cur === key ? ' is-active' : '') + '" data-replace="' + key + '">' + escapeHtml(label) + '</button>'
     ).join('');
+    if (cur) html += '<button type="button" class="chip" data-clear="replaceReason">Clear</button>';
     const el = $('#replace-chips');
     const elFull = $('#replace-chips-full');
     if (el) el.innerHTML = html;
@@ -1767,15 +1794,13 @@
       const first = inv.leads.length ? inv.leads[0].createdDate : '';
       const last = inv.leads.length ? inv.leads[inv.leads.length - 1].createdDate : '';
       const filling = inv.leads.length < inv.target;
-      const big = inv.approved != null
-        ? 'Approved ' + inv.approved + ' <span class="panel-sub">(' + inv.flagged + ' flagged)</span>'
-        : String(inv.flagged);
       const sub = inv.outOfState + ' out of state · ' + inv.invalidPhone + ' invalid phone';
+      const tip = (inv.excluded || []).map((e) => 'Excluded: ' + e.name + ' (' + e.createdDate + ', ' + e.reason + '). ' + e.note).join(' ');
       return '<tr class="is-clickable' + (inv.invoiceNumber === shown ? ' is-selected' : '') + '"' + (ranges.has('inv' + inv.invoiceNumber) ? ' data-invoice="inv' + inv.invoiceNumber + '"' : '') + '>' +
         '<td class="name-cell">Invoice ' + inv.invoiceNumber + (filling ? ' <span class="panel-sub">(filling)</span>' : '') + '</td>' +
         '<td>' + (first ? escapeHtml(first === last ? first : first + ' to ' + last) : '—') + '</td>' +
         '<td class="td-num num">' + inv.leads.length + ' / ' + inv.target + '</td>' +
-        '<td class="td-num"><div class="num">' + big + '</div><div class="panel-sub">' + escapeHtml(sub) + '</div></td>' +
+        '<td class="td-num"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '') + '><div class="num">' + inv.flagged + '</div><div class="panel-sub">' + escapeHtml(sub) + '</div></td>' +
         '<td class="td-num num">' + pct(inv.rate) + '</td></tr>';
     }).join('');
   }
@@ -1817,10 +1842,24 @@
       render();
       return;
     }
+    const part = e.target.closest('[data-replace-part]');
+    if (part) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = part.dataset.replacePart;
+      state.filters.replaceReason = state.filters.replaceReason === next ? null : next;
+      render();
+      if (state.filters.replaceReason) scrollToLeads();
+      return;
+    }
     const tile = e.target.closest('[data-tile]');
     if (tile) {
       if (tile.dataset.tile === 'signed') toggleFilter('status', SIGNED);
-      else { resetFilters(); render(); }
+      else if (tile.dataset.tile === 'replace') {
+        state.filters.replaceReason = state.filters.replaceReason === 'all' ? null : 'all';
+        render();
+        if (state.filters.replaceReason) scrollToLeads();
+      } else { resetFilters(); render(); }
       return;
     }
     const platform = e.target.closest('[data-platform]');
@@ -1828,7 +1867,12 @@
     const chip = e.target.closest('.chip[data-status]');
     if (chip) { state.filters.status = chip.dataset.status || null; render(); return; }
     const replaceChip = e.target.closest('.chip[data-replace]');
-    if (replaceChip) { state.filters.replaceReason = replaceChip.dataset.replace || null; render(); return; }
+    if (replaceChip) {
+      state.filters.replaceReason = replaceChip.dataset.replace || null;
+      render();
+      if (state.filters.replaceReason) scrollToLeads();
+      return;
+    }
     const legend = e.target.closest('.legend-btn[data-status]');
     if (legend) { toggleFilter('status', legend.dataset.status); return; }
     const reasonRow = e.target.closest('tr[data-reason]');
@@ -1840,7 +1884,11 @@
     const programRow = e.target.closest('tr[data-program]');
     if (programRow) { state.filters.program = programRow.dataset.program; render(); return; }
     const replaceRow = e.target.closest('tr[data-replace-row]');
-    if (replaceRow) { toggleFilter('replaceReason', replaceRow.dataset.replaceRow); return; }
+    if (replaceRow) {
+      toggleFilter('replaceReason', replaceRow.dataset.replaceRow);
+      if (state.filters.replaceReason) scrollToLeads();
+      return;
+    }
     const statusRow = e.target.closest('tr[data-status-row]');
     if (statusRow) { toggleFilter('status', statusRow.dataset.statusRow); return; }
     const segment = e.target.closest('[data-segment]');

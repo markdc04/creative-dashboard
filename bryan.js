@@ -31,7 +31,7 @@ const ORGANIC_OVERRIDES = [{ name: 'Linda Parfait', createdDate: '2026-08-04' }]
 
 let cache = {
   leads: [], walkerLog: [], walkerLeadsDaily: [], spendDaily: [],
-  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), statusColorByRow: new Map(), updatedAt: null,
+  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), statusColorByRow: new Map(), updatedAt: null, lastError: null,
 };
 
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
@@ -245,7 +245,9 @@ async function pollAll() {
     cache.walkerLeadsDaily = [...leadsByDay.values()];
     cache.usedCampaignIds = usedCampaignIds;
     cache.updatedAt = Date.now();
+    cache.lastError = null;
   } catch (err) {
+    cache.lastError = err.message;
     console.error('Bryan poll error:', err.message);
   }
 }
@@ -268,7 +270,7 @@ function getData() {
   });
   return {
     leads: cache.leads, walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
-    updatedAt: cache.updatedAt,
+    updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 

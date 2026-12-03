@@ -733,14 +733,39 @@ async function poll() {
     polling = false;
   }
 }
-function start() { poll(); setInterval(poll, POLL_MS); }
-function getData() {
-  if (!cache) return { loading: !lastError, error: lastError };
-  // Freshness depends on the clock, so it's re-evaluated per request rather than per poll.
-  // Only surface a read failure once reads have kept failing for 15 minutes (3 polls); a single
-  // blip just means the page keeps showing the last good read, which is what it does anyway.
-  const failing = lastError && failingSince && Date.now() - failingSince >= 15 * 60 * 1000;
-  return { ...cache, freshness: freshness(rawForFreshness, Date.now(), summaryThrough), error: failing ? lastError : null, lastGoodAt: lastGoodAt ? new Date(lastGoodAt).toISOString() : null };
+const walkerApi = require('./walker');
+function refreshWalker() {
+  // The Walker page loads on demand so it doesn't sit in memory all the time. The overview
+  // asks for the Global PPL rows on its own 5-minute cycle; ensureTab itself won't recompute
+  // more often than every 15 minutes.
+  walkerApi.ensureTab('ca-nw').catch((err) => console.error('overview walker refresh:', err.message));
 }
-
+function start() { poll(); setInterval(poll, POLL_MS); refreshWalker(); setInterval(refreshWalker, POLL_MS); }
+const clientMetrics = require('./overview-clients');
+function pacificYesterday(nowMs) {
+  const p = pacificParts(new Date(nowMs));
+  return addDaysIso(p.date, -1);
+}
+function getData() {
+  const now = Date.now();
+  const band = cache && cache.settings && cache.settings.orangeBand != null ? cache.settings.orangeBand : 0.15;
+  let view;
+  try { view = clientMetrics.build({ band, yesterday: pacificYesterday(now) }); }
+  catch (err) { view = { clients: [], totals: {}, yesterday: {}, counts: {}, problems: [{ name: 'Overview', error: err.message }], updatedAt: null }; }
+  const mins = view.updatedAt ? Math.max(0, Math.round((now - view.updatedAt) / 60000)) : null;
+  return {
+    generatedAt: new Date(now).toISOString(),
+    rangeLabel: 'All time',
+    settings: { orangeBand: band },
+    clients: view.clients,
+    totals: view.totals,
+    yesterday: view.yesterday,
+    counts: view.counts,
+    problems: view.problems,
+    updatedAt: view.updatedAt,
+    updatedMinutes: mins,
+    sheetError: lastError,
+    loading: !cache && !view.clients.length && !lastError,
+  };
+}
 module.exports = { start, poll, getData, build, freshness, colourName, _internal: { parseSummary, parseSettings, parseRaw, parsePacks } };

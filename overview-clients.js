@@ -1,0 +1,345 @@
+// Overview rows, computed from the same caches and rules as each client dashboard.
+// Lead and signed counts use the modules' own classified records (duplicates already
+// removed, RETAINED / Client / Signed Up already decided). Money uses the same
+// prices and spend split the dashboard tiles use. A range of null is "all time",
+// which is the range each dashboard opens on.
+const bryan = require('./bryan');
+const ruy = require('./ruy');
+const sasooness = require('./sasooness');
+const km = require('./km');
+const b2b = require('./b2b');
+const walker = require('./walker');
+const { programOfLead, programOfSigned } = require('./sasooness-public/program');
+
+const BRYAN_PRICE = 350;
+const BRYAN_FEE = { '2026-09': 1250, '2026-10': 1250 };
+const BRYAN_AUGUST = 20000;
+const RUY_PRICE = 500;
+const RUY_CAP = 50;
+const WA_PRICE = 425;
+const WA_OWN_FROM = '2026-11-13';
+
+function inRange(date, start, end) {
+  if (!date) return false;
+  if (start && date < start) return false;
+  if (end && date > end) return false;
+  return true;
+}
+function round2(n) { return n == null || !isFinite(n) ? null : Math.round(n * 100) / 100; }
+function deduction(leads, walkerData, dateOf) {
+  const spendDaily = (walkerData && walkerData.spendDaily) || [];
+  const leadsDaily = (walkerData && walkerData.leadsDaily) || [];
+  const sent = new Map();
+  for (const l of leads) {
+    const o = l.origin;
+    if (!o || !o.campaignId) continue;
+    const date = dateOf(l);
+    if (!date) continue;
+    const key = o.campaignId + '|' + date;
+    sent.set(key, (sent.get(key) || 0) + 1);
+  }
+  let total = 0;
+  for (const [key, n] of sent) {
+    const bar = key.indexOf('|');
+    const campaignId = key.slice(0, bar);
+    const date = key.slice(bar + 1);
+    const spend = spendDaily.filter((r) => r.campaignId === campaignId && r.date === date).reduce((a, r) => a + (r.spend || 0), 0);
+    const dayLeads = leadsDaily.filter((r) => r.campaignId === campaignId && r.date === date).reduce((a, r) => a + (r.leads || 0), 0);
+    const cpl = Math.max(dayLeads, n) > 0 ? spend / Math.max(dayLeads, n) : 0;
+    total += n * cpl;
+  }
+  return total;
+}
+function pack(row, extra) {
+  const margin = row.revenue > 0 ? row.profit / row.revenue : null;
+  return {
+    ...row, ...extra,
+    revenue: round2(row.revenue), cost: round2(row.cost), profit: round2(row.profit), margin,
+  };
+}
+function missing(name, source, err, place) {
+  const p = place || {};
+  return {
+    key: p.key || name, name, href: p.href || null, state: p.state || '', stateLabel: p.stateLabel || 'Other', leads: null, signed: null,
+    revenue: null, cost: null, profit: null, margin: null, costPerLead: null, costPerCase: null,
+    source, error: err || (source + ' has not loaded'), updatedAt: null, detail: [],
+  };
+}
+
+function bryanRow(start, end) {
+  let data;
+  try { data = bryan.getData(); } catch (err) { return missing('Bryan Rodriguez', 'Bryan CRM sheet', err.message, { key: 'bryan', href: '/bryan/', state: 'TX', stateLabel: 'Texas' }); }
+  if (!data.updatedAt || !(data.leads || []).length) return missing('Bryan Rodriguez', 'Bryan CRM sheet', data.lastError, { key: 'bryan', href: '/bryan/', state: 'TX', stateLabel: 'Texas' });
+  const leads = data.leads.filter((l) => inRange(l.createdDate, start, end));
+  const signed = leads.filter((l) => l.status === 'Signed');
+  const spend = deduction(leads, data.walker, (l) => (l.origin && l.origin.walkerDate) || l.createdDate);
+  const billable = leads.filter((l) => l.billable !== false).length;
+  const revenue = billable * BRYAN_PRICE;
+  const months = new Set(leads.map((l) => l.createdDate.slice(0, 7)).filter((m) => m === '2026-08' || BRYAN_FEE[m] != null));
+  const fee = [...months].reduce((a, m) => {
+    if (m === '2026-08') {
+      const aug = leads.filter((l) => l.createdDate.slice(0, 7) === '2026-08' && l.billable !== false).length * BRYAN_PRICE;
+      return a + (BRYAN_AUGUST - aug);
+    }
+    return a + BRYAN_FEE[m];
+  }, 0);
+  const spendMissing = !(data.walker.spendDaily || []).length && leads.length;
+  const profit = spendMissing ? null : revenue + fee - spend;
+  return pack({
+    revenue: spendMissing ? null : revenue + fee, cost: spendMissing ? null : spend, profit,
+  }, {
+    key: 'bryan', name: 'Bryan Rodriguez', href: '/bryan/', state: 'TX', stateLabel: 'Texas',
+    leads: leads.length, signed: signed.length,
+    costPerLead: leads.length ? spend / leads.length : null,
+    costPerCase: signed.length ? spend / signed.length : null,
+    source: 'Bryan dashboard · CRM notes, duplicates removed, RETAINED counts as signed' + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
+    error: spendMissing ? 'Bryan ad spend (shared Texas campaigns) has not loaded' : null,
+    updatedAt: data.updatedAt,
+    detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),
+  });
+}
+
+function ruyRow(start, end) {
+  let data;
+  try { data = ruy.getData(); } catch (err) { return missing('Ruy Mireles', 'Ruy CRM sheet', err.message, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' }); }
+  if (!data.updatedAt || !(data.leads || []).length) return missing('Ruy Mireles', 'Ruy CRM sheet', data.lastError, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' });
+  const leads = data.leads.filter((l) => inRange(l.createdDate, start, end));
+  const signed = leads.filter((l) => l.status === 'Signed');
+  const spend = deduction(leads, data.walker, (l) => (l.origin && l.origin.walkerDate) || l.createdDate);
+  const billed = Math.min(leads.length, RUY_CAP);
+  const revenue = billed * RUY_PRICE;
+  const spendMissing = !(data.walker.spendDaily || []).length && leads.length;
+  const profit = spendMissing ? null : revenue - spend;
+  return pack({ revenue: spendMissing ? null : revenue, cost: spendMissing ? null : spend, profit }, {
+    key: 'ruy', name: 'Ruy Mireles', href: '/ruy/', state: 'TX', stateLabel: 'Texas',
+    leads: leads.length, signed: signed.length,
+    costPerLead: leads.length ? spend / leads.length : null,
+    costPerCase: signed.length ? spend / signed.length : null,
+    source: 'Ruy dashboard · Lead Status Client counts as signed, test rows excluded' + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
+    error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,
+    updatedAt: data.updatedAt,
+    detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),
+  });
+}
+
+function isSignedCase(l) { return !!(l.signedUpDate && String(l.signedUpDate).trim()); }
+function isWaOwnSpend(r) { return /\bWA\b/.test(r.campaign || '') && r.date >= WA_OWN_FROM; }
+
+function sasoonessRows(start, end) {
+  let data;
+  try { data = sasooness.getData(); } catch (err) {
+    return [missing('Sasooness', 'Sasooness intake workbook', err.message, { key: 'sasooness', href: '/sasooness/', state: 'AZ', stateLabel: 'Arizona' })];
+  }
+  if (!data.updatedAt || !(data.leads || []).length) return [missing('Sasooness', 'Sasooness intake workbook', data.lastError, { key: 'sasooness', href: '/sasooness/', state: 'AZ', stateLabel: 'Arizona' })];
+  const waLeads = data.leads.filter((l) => programOfLead(l) === 'ppl' && inRange(l.createdDate, start, end));
+  const waSigned = data.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && inRange(l.signedUpDate, start, end));
+  const waPartner = deduction(waLeads, data.walker, (l) => l.createdDate);
+  const waOwn = (data.campaignSpend || []).filter((r) => isWaOwnSpend(r) && inRange(r.date, start, end)).reduce((a, r) => a + r.spend, 0);
+  const waCost = waPartner + waOwn;
+  const waSpendReady = ((data.walker && data.walker.spendDaily) || []).length > 0 || (data.campaignSpend || []).some(isWaOwnSpend);
+  const waRevenue = WA_PRICE * waLeads.length;
+  const azLeads = data.leads.filter((l) => programOfLead(l) === 'agency' && inRange(l.createdDate, start, end));
+  const azSigned = data.leads.filter((l) => programOfSigned(l) === 'agency' && isSignedCase(l) && inRange(l.signedUpDate, start, end));
+  const azPartner = deduction(azLeads, data.walker, (l) => l.createdDate);
+  const azOwn = (data.campaignSpend || []).filter((r) => !isWaOwnSpend(r) && inRange(r.date, start, end)).reduce((a, r) => a + r.spend, 0);
+  const azOwnSinceOct = (data.campaignSpend || []).filter((r) => !isWaOwnSpend(r) && r.date >= '2026-10-01' && inRange(r.date, start, end)).reduce((a, r) => a + r.spend, 0);
+  const azCost = azPartner + azOwn;
+  // The Agency dashboard's fee is 35% of each started $75k invoice from October, plus the
+  // pre-September contract schedule. Ad spend is pass-through, so profit is that fee.
+  const scheduleFee = scheduleFeeBeforeSeptember(data.settings && data.settings.schedule, start, end);
+  const invoiceFee = 0.35 * startedInvoices(azOwnSinceOct) * 75000;
+  const azRevenue = scheduleFee + invoiceFee;
+  const azFeeMissing = !scheduleFee && !invoiceFee;
+  const detail = (rows, kind, dateOf) => rows.slice(0, 400).map((l) => ({ date: dateOf(l), label: l.name || l.channel || 'Lead', kind }));
+  return [
+    pack({ revenue: waSpendReady ? waRevenue : null, cost: waSpendReady ? waCost : null, profit: waSpendReady ? waRevenue - waCost : null }, {
+      key: 'sasooness-wa', name: 'Sasooness · Washington', href: '/sasooness/', state: 'WA', stateLabel: 'Washington',
+      leads: waLeads.length, signed: waSigned.length,
+      costPerLead: waLeads.length ? waCost / waLeads.length : null,
+      costPerCase: waSigned.length ? waCost / waSigned.length : null,
+      source: 'Sasooness dashboard · PPL (WA) intake tabs. Signed Up Date, including LS045 Washington cases',
+      error: waSpendReady ? null : 'Sasooness ad spend has not loaded', updatedAt: data.updatedAt,
+      detail: detail(waLeads, 'lead', (l) => l.createdDate).concat(detail(waSigned, 'signed', (l) => l.signedUpDate)),
+    }),
+    pack({ revenue: azFeeMissing ? null : azRevenue, cost: azFeeMissing ? null : azCost, profit: azFeeMissing ? null : azRevenue - azCost }, {
+      key: 'sasooness-az', name: 'Sasooness · Arizona', href: '/sasooness/', state: 'AZ', stateLabel: 'Arizona',
+      leads: azLeads.length, signed: azSigned.length,
+      costPerLead: azLeads.length ? azCost / azLeads.length : null,
+      costPerCase: azSigned.length ? azCost / azSigned.length : null,
+      source: 'Sasooness dashboard · Agency (AZ). Profit is the marketing fee; ad spend is the cost',
+      error: azFeeMissing ? 'Sasooness contract schedule has not loaded, so the Arizona fee cannot be calculated' : null, updatedAt: data.updatedAt,
+      detail: detail(azLeads, 'lead', (l) => l.createdDate).concat(detail(azSigned, 'signed', (l) => l.signedUpDate)),
+    }),
+  ];
+}
+function scheduleFeeBeforeSeptember(schedule, start, end) {
+  if (!schedule || !schedule.length) return 0;
+  let fee = 0;
+  for (const row of schedule) {
+    if (!row.month || row.month >= '2026-09') continue;
+    const monthEnd = row.month + '-31';
+    if (start && monthEnd < start) continue;
+    if (end && row.month + '-01' > end) continue;
+    fee += row.fee || 0;
+  }
+  return fee;
+}
+function startedInvoices(spendSinceOctober) {
+  const budget = 75000 * 0.65;
+  if (spendSinceOctober <= 0) return 0;
+  return Math.min(2, Math.max(1, Math.ceil(spendSinceOctober / budget)));
+}
+
+function kmRow(start, end) {
+  let data;
+  try { data = km.getData(); } catch (err) { return missing('KM Law', 'KM Law workbook', err.message, { key: 'km', href: '/km/', state: 'PA', stateLabel: 'Pennsylvania' }); }
+  if (!data.updatedAt) return missing('KM Law', 'KM Law workbook', data.lastError, { key: 'km', href: '/km/', state: 'PA', stateLabel: 'Pennsylvania' });
+  const spendRows = []
+    .concat((data.googleDaily || []).map((r) => ({ date: r.date, spend: r.spend })))
+    .concat((data.metaDaily || []).map((r) => ({ date: r.date, spend: r.spend })));
+  const spendDates = spendRows.map((r) => r.date).filter(Boolean).sort();
+  const first = spendDates[0] || null;
+  const leadRows = (data.leadsDaily || []).filter((r) => (!first || r.date >= first) && inRange(r.date, start, end));
+  const leads = leadRows.reduce((a, r) => a + (r.leads || 0), 0);
+  const cases = (data.cases || []).filter((c) => (!first || c.conversionDate >= first) && inRange(c.conversionDate, start, end));
+  const spend = spendRows.filter((r) => inRange(r.date, start, end)).reduce((a, r) => a + (r.spend || 0), 0);
+  const feeRate = (data.settings && data.settings.feePerLead) || 35;
+  const revenue = leads * feeRate;
+  const leadsMissing = !!(data.newSheetError && leads === 0);
+  const note = leadsMissing ? 'KM Law (PA) sheet: ' + data.newSheetError : (data.newSheetError ? 'KM Law (PA) sheet: ' + data.newSheetError : null);
+  return pack({ revenue: leadsMissing ? null : revenue, cost: leadsMissing ? null : spend, profit: leadsMissing ? null : revenue - spend }, {
+    key: 'km', name: 'KM Law', href: '/km/', state: 'PA', stateLabel: 'Pennsylvania',
+    leads: leadsMissing ? null : leads, signed: cases.length,
+    costPerLead: leads ? spend / leads : null,
+    costPerCase: cases.length ? spend / cases.length : null,
+    source: 'KM dashboard · leads from the KM Law (PA) sheet after Oct 6, signed cases from ALL CLIENT CASES. Profit is the per-lead fee minus ad spend',
+    error: note, updatedAt: data.updatedAt,
+    detail: cases.slice(0, 400).map((c) => ({ date: c.conversionDate, label: c.name || 'Case', kind: 'signed' })),
+  });
+}
+
+const PAYMENTS = {
+  'ruy mireles': { amount: 25000, date: '2026-11-03' },
+  'bryan rodriguez': { amount: 30000, date: '2026-11-07' },
+};
+function b2bRow(start, end) {
+  let data;
+  try { data = b2b.getData(); } catch (err) { return missing('B2B', 'B2B pipeline sheet', err.message, { key: 'b2b', href: '/b2b/', state: 'B2B', stateLabel: 'B2B' }); }
+  if (!data.updatedAt || !(data.leads || []).length) return missing('B2B', 'B2B pipeline sheet', data.lastError, { key: 'b2b', href: '/b2b/', state: 'B2B', stateLabel: 'B2B' });
+  const leads = data.leads.filter((l) => inRange(l.date, start, end));
+  const won = data.leads.filter((l) => {
+    const pay = PAYMENTS[(l.name || '').trim().toLowerCase()] || (l.paymentDate ? { amount: 0, date: l.paymentDate } : null);
+    if (!/^won\b/i.test(l.stage || '') || !pay) return false;
+    return inRange(pay.date, start, end);
+  });
+  const revenue = won.reduce((a, l) => a + ((PAYMENTS[(l.name || '').trim().toLowerCase()] || {}).amount || 0), 0);
+  const spend = (data.adSpendDaily || []).filter((r) => inRange(r.date, start, end)).reduce((a, r) => a + (r.spend || 0), 0);
+  return pack({ revenue, cost: spend, profit: revenue - spend }, {
+    key: 'b2b', name: 'B2B', href: '/b2b/', state: 'B2B', stateLabel: 'B2B',
+    leads: leads.length, signed: won.length,
+    costPerLead: leads.length ? spend / leads.length : null,
+    costPerCase: won.length ? spend / won.length : null,
+    source: 'B2B dashboard · a deal counts only once the payment has hit the bank',
+    error: null, updatedAt: data.updatedAt,
+    detail: won.map((l) => ({ date: (PAYMENTS[(l.name || '').trim().toLowerCase()] || {}).date || l.paymentDate, label: l.firmName || l.name || 'Deal', kind: 'signed' })),
+  });
+}
+
+// Same adjustments the Walker Global PPL screen adds on top of the ca-nw rows.
+const WALKER_AD_CORRECTIONS = [
+  { adName: 'LF - NewDeskHook - Texas', from: '2026-08-03', to: '2026-08-05', amount: 8729.72 },
+  { adName: 'LF - TX - HeliQConfrontationRonV2 - 2', from: '2026-08-03', to: '2026-08-05', amount: 1647.12 },
+  { adName: 'LF - YouHaveToSeeThisVillainRon - TX', from: '2026-08-03', to: '2026-08-05', amount: 329.42 },
+  { adName: 'LF - MessageForYouVillainRon - TX', from: '2026-08-03', to: '2026-08-05', amount: 164.71 },
+  { adName: 'Long Form - YouHaveSeeThisConfrontRonTX', from: '2026-08-03', to: '2026-08-05', amount: 329.42 },
+  { adName: 'Long Form - MessageForYouConfrontRonTX', from: '2026-08-03', to: '2026-08-05', amount: 329.42 },
+  { adName: 'LF - NewDeskHook - Texas', from: '2026-08-17', to: '2026-08-19', amount: 509.28 },
+  { adName: 'LF - TX - HeliQConfrontationRonV2 - NC3', from: '2026-08-17', to: '2026-08-19', amount: 169.76 },
+  { adName: 'LF - TX - HeliQConfrontationRonV2 - NC2', from: '2026-08-17', to: '2026-08-19', amount: 339.52 },
+];
+const WALKER_HISTORICAL = [
+  { from: '2026-02-09', to: '2026-02-15', amount: 8791.25 },
+  { from: '2026-02-16', to: '2026-02-28', amount: 44308.45 },
+  { from: '2026-03-01', to: '2026-03-15', amount: 152368.81 },
+  { from: '2026-03-16', to: '2026-03-23', amount: 7907.36 },
+  { from: '2026-03-24', to: '2026-03-29', amount: 2292.08 },
+];
+const WALKER_LATE = [
+  { from: '2026-07-01', to: '2026-07-05', amount: 21625 },
+  { from: '2026-07-27', to: '2026-08-02', amount: 43193 },
+  { from: '2026-08-31', to: '2026-09-06', amount: 52432 },
+  { from: '2026-09-28', to: '2026-10-04', amount: 28285 },
+];
+function overlaps(start, end, from, to) {
+  const a = start || '0000-01-01';
+  const b = end || '9999-12-31';
+  return a <= to && b >= from;
+}
+function walkerRow(start, end) {
+  let rows;
+  try { rows = walker.getData('ca-nw') || []; } catch (err) { return missing('Walker PPL', 'Walker Global PPL', err.message, { key: 'walker', href: '/walker/', state: 'Walker', stateLabel: 'Walker' }); }
+  if (!rows.length) return missing('Walker PPL', 'Walker Global PPL (CA + NW)', 'Walker PPL rows have not loaded', { key: 'walker', href: '/walker/', state: 'Walker', stateLabel: 'Walker' });
+  const iso = (v) => {
+    const s = String(v || '');
+    const m = /^(\d{4}-\d{2}-\d{2})/.exec(s);
+    if (m) return m[1];
+    const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(s);
+    return us ? us[3] + '-' + us[1].padStart(2, '0') + '-' + us[2].padStart(2, '0') : '';
+  };
+  const kept = rows.filter((r) => inRange(iso(r.date), start, end));
+  const leads = kept.reduce((a, r) => a + (r.totalLeads || 0), 0);
+  const signed = kept.reduce((a, r) => a + (r.currentQmva || 0), 0);
+  const names = new Set(kept.map((r) => r.adName));
+  let correction = 0;
+  for (const c of WALKER_AD_CORRECTIONS) if (names.has(c.adName) && overlaps(start, end, c.from, c.to)) correction += c.amount;
+  for (const c of WALKER_HISTORICAL) if (overlaps(start, end, c.from, c.to)) correction += c.amount;
+  let late = 0;
+  for (const c of WALKER_LATE) if (overlaps(start, end, c.from, c.to)) late += c.amount;
+  const cost = kept.reduce((a, r) => a + (r.totalSpent || 0), 0) - correction;
+  const revenue = kept.reduce((a, r) => a + (r.revenue || 0), 0);
+  const profit = kept.reduce((a, r) => a + (r.profit || 0), 0) + correction + late;
+  return pack({ revenue, cost, profit }, {
+    key: 'walker', name: 'Walker PPL', href: '/walker/', state: 'Walker', stateLabel: 'Walker',
+    leads, signed,
+    costPerLead: leads ? cost / leads : null,
+    costPerCase: signed ? cost / signed : null,
+    source: 'Walker dashboard · Global PPL (CA + NW), QMVA counted as signed',
+    error: null, updatedAt: walker.getUpdatedAt('ca-nw'),
+    detail: kept.slice(0, 400).map((r) => ({ date: iso(r.date), label: r.campaign || r.adName || 'Day', kind: 'lead' })),
+  });
+}
+
+function statusOf(row, band) {
+  if (row.error && row.leads == null) return { status: 'grey', statusNote: row.error };
+  if (row.profit == null || row.margin == null) return { status: 'grey', statusNote: row.error || 'Profit is missing for this client' };
+  if (row.profit < 0) return { status: 'red', statusNote: 'Losing money' };
+  if (row.margin < band) return { status: 'orange', statusNote: 'Margin under ' + Math.round(band * 100) + '%' };
+  return { status: 'green', statusNote: 'On track' };
+}
+
+function build({ band = 0.15, start = null, end = null, yesterday = null } = {}) {
+  const rows = [bryanRow(start, end), ruyRow(start, end), ...sasoonessRows(start, end), kmRow(start, end), walkerRow(start, end), b2bRow(start, end)];
+  for (const row of rows) Object.assign(row, statusOf(row, band));
+  const yRows = yesterday ? [bryanRow(yesterday, yesterday), ruyRow(yesterday, yesterday), ...sasoonessRows(yesterday, yesterday), kmRow(yesterday, yesterday), walkerRow(yesterday, yesterday), b2bRow(yesterday, yesterday)] : [];
+  const sum = (list, key) => list.reduce((a, r) => a + (r[key] || 0), 0);
+  const priced = rows.filter((r) => r.profit != null);
+  const waiting = rows.filter((r) => r.profit == null).map((r) => r.name);
+  const revenue = sum(priced, 'revenue');
+  const profit = sum(priced, 'profit');
+  const yPriced = yRows.filter((r) => r.profit != null);
+  const yWaiting = yRows.filter((r) => r.profit == null).map((r) => r.name);
+  const yProfit = sum(yPriced, 'profit');
+  const yRevenue = sum(yPriced, 'revenue');
+  const counts = { red: 0, orange: 0, green: 0, grey: 0 };
+  for (const r of rows) counts[r.status] = (counts[r.status] || 0) + 1;
+  const times = rows.map((r) => r.updatedAt).filter(Boolean);
+  const problems = rows.filter((r) => r.error).map((r) => ({ name: r.name, source: r.source, error: r.error }));
+  return {
+    clients: rows,
+    totals: { leads: sum(rows, 'leads'), signed: sum(rows, 'signed'), revenue, profit, margin: revenue > 0 ? profit / revenue : null, hasData: waiting.length === 0 && priced.length > 0, waiting },
+    yesterday: { profit: yWaiting.length ? null : yProfit, margin: yRevenue > 0 ? yProfit / yRevenue : null, hasData: yWaiting.length === 0 && yPriced.length > 0, waiting: yWaiting },
+    counts, problems, updatedAt: times.length ? Math.min(...times) : null,
+  };
+}
+
+module.exports = { build, bryanRow, ruyRow, sasoonessRows, kmRow, b2bRow, walkerRow };

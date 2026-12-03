@@ -22,7 +22,7 @@ const CUTOFF = '2026-10-06';
 
 const CAMPAIGN_PATTERN = /\bKM\b/i;
 
-let cache = { cases: [], leadsDaily: [], googleDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null };
+let cache = { cases: [], leadsDaily: [], googleDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null, lastError: null };
 let adNames = new Map(); // adId -> ad name, learned from the main tracker's rows
 
 function updateGoogleSpend(rows) {
@@ -222,20 +222,28 @@ async function pollAll() {
     cache.metaDaily = metaDaily;
     try {
       const next = nextLeadsDaily(cache.leadsDaily, leadsCsv, await fetchNewLeadsValues());
-      if (next.reason) console.warn(`[${new Date().toISOString()}] KM leads look broken (${next.reason}) — keeping last known-good`);
-      else cache.leadsDaily = next.leadsDaily;
+      if (next.reason) {
+        cache.newSheetError = next.reason;
+        console.warn(`[${new Date().toISOString()}] KM leads look broken (${next.reason}) — keeping last known-good`);
+      } else {
+        cache.leadsDaily = next.leadsDaily;
+        cache.newSheetError = null;
+      }
     } catch (err) {
+      cache.newSheetError = err.message;
       console.warn(`[${new Date().toISOString()}] KM new leads sheet failed (${err.message}) — keeping last known-good leads`);
     }
     cache.updatedAt = Date.now();
+    cache.lastError = null;
   } catch (err) {
+    cache.lastError = err.message;
     console.error('KM poll error:', err.message);
   }
 }
 
 function getData() {
   const cases = cache.cases.map((c) => ({ ...c, adName: adNames.get(c.ad) || c.ad }));
-  return { cases, leadsDaily: cache.leadsDaily, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt };
+  return { cases, leadsDaily: cache.leadsDaily, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
 }
 
 module.exports = { pollAll, updateGoogleSpend, getData, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };

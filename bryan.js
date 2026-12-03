@@ -36,17 +36,21 @@ let cache = {
 
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
 
-// The CRM's "Lead Status" is call-log notes, not a clean status column — but the team already
-// color-codes that cell by hand (green = signed, red = rejected, black/default = still being
-// worked), which the CSV/gviz exports Loudr otherwise reads from strip out entirely. Read from
-// the sheet's .xlsx export instead, which does carry cell formatting. A green cell alone was
-// overcounting signed leads, though, so it now also requires the note itself to actually say
-// "signed" — green is necessary but not sufficient on its own.
-function classifyByColor(color, note) {
+// The CRM's "Lead Status" is call-log notes, not a clean status column. The team also
+// color-codes that cell (green / red), which the CSV export strips, so the .xlsx export is
+// read for the red "rejected" mark. Signed is the note itself, case-insensitive: the words
+// "signed" or "retained" (Md Zaman "signed", Sonny Ventura "RETAINED", Harold Donahue
+// "signed w BAR"). "SENT RETAINER" is a retainer sent, not a signature, and does not match.
+// "not retained", "DROPPED", and "trying to get this guy signed up" do not count either.
+function noteIsSigned(note) {
   const n = note || '';
-  // "trying to get this guy signed up" says "signed" but means the opposite of done — anything
-  // phrased as still in progress ("trying to") doesn't count, even with the word present.
-  if (color === '34A853' && /\bsigned\b/i.test(n) && !/trying to/i.test(n)) return 'Signed';
+  if (/\bdropped\b/i.test(n)) return false;
+  if (/\bnot\s+retained\b/i.test(n)) return false;
+  if (/trying to/i.test(n)) return false;
+  return /\bsigned\b/i.test(n) || /\bretained\b/i.test(n);
+}
+function classifyByColor(color, note) {
+  if (noteIsSigned(note)) return 'Signed';
   if (color === 'FF0000') return 'Rejected';
   return 'Reviewing';
 }

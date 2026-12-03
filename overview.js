@@ -740,7 +740,22 @@ function refreshWalker() {
   // more often than every 15 minutes.
   walkerApi.ensureTab('ca-nw').catch((err) => console.error('overview walker refresh:', err.message));
 }
-function start() { poll(); setInterval(poll, POLL_MS); refreshWalker(); setInterval(refreshWalker, POLL_MS); }
+function logClientRows() {
+  try {
+    const view = clientMetrics.build({ band: 0.15, yesterday: pacificYesterday(Date.now()) });
+    console.log('overview rows: ' + view.clients.map((c) => c.name + ' leads=' + c.leads + ' signed=' + c.signed + ' spend=' + (c.cost == null ? 'blank' : Math.round(c.cost)) + ' profit=' + (c.profit == null ? 'blank' : Math.round(c.profit)) + (c.error ? ' [' + c.error + ']' : '')).join(' || '));
+  } catch (err) {
+    console.error('overview rows:', err.message);
+  }
+}
+function start() {
+  poll();
+  setInterval(poll, POLL_MS);
+  refreshWalker();
+  setInterval(refreshWalker, POLL_MS);
+  setTimeout(logClientRows, 75 * 1000);
+  setInterval(logClientRows, POLL_MS);
+}
 const clientMetrics = require('./overview-clients');
 function pacificYesterday(nowMs) {
   const p = pacificParts(new Date(nowMs));

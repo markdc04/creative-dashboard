@@ -68,13 +68,30 @@
   // Each invoice's lead target, in order: every Washington invoice is $21,250 = 50 leads at $425
   // (invoices after the last entry repeat it).
   const PPL_INVOICE_TARGETS = [50];
-  // Rejected "Out of state" / no-valid-phone leads get replaced, but never more than 20% of an
-  // invoice's lead target even if the real bad-lead rate in that invoice runs higher.
+  // Out-of-state and invalid-phone leads are replaced, whether or not the status says
+  // Rejected (Dec 1 SOP). The rate is owed ÷ the invoice target, never more than 20%.
+  // Sasooness approved 7 replacements on invoice 1 even though 8 leads are flagged.
   const REPLACEMENT_CAP = 20;
-  function isReplaceable(l) {
-    if (statusClass(l.status) !== 'status-pill--rejected') return false;
+  const APPROVED_REPLACEMENTS = { 1: 7 };
+  function replaceFlags(l) {
     const reason = reasonOf(l).toLowerCase();
-    return reason.includes('out of state') || reason.includes('valid phone');
+    const outOfState = reason.includes('out of state');
+    const invalidPhone = reason.includes('valid phone');
+    return { outOfState, invalidPhone, flagged: outOfState || invalidPhone };
+  }
+  function replacementSummary(leads, invoiceNumber) {
+    let outOfState = 0, invalidPhone = 0, flagged = 0;
+    for (const l of leads) {
+      const f = replaceFlags(l);
+      if (!f.flagged) continue;
+      flagged++;
+      if (f.outOfState) outOfState++;
+      if (f.invalidPhone) invalidPhone++;
+    }
+    const approved = Object.prototype.hasOwnProperty.call(APPROVED_REPLACEMENTS, invoiceNumber)
+      ? APPROVED_REPLACEMENTS[invoiceNumber] : null;
+    const owed = approved == null ? flagged : approved;
+    return { outOfState, invalidPhone, flagged, approved, owed };
   }
   // Splits every WA intake lead since PPL_BUDGET_FROM (Lead Prosper WA and OG WA — the same
   // 109 the PPL lead total counts), in received order, into invoices of PPL_INVOICE_TARGETS
@@ -91,18 +108,21 @@
     for (let idx = 0; idx === 0 || consumed < pplLeads.length; idx++) {
       const target = PPL_INVOICE_TARGETS[idx] || PPL_INVOICE_TARGETS[PPL_INVOICE_TARGETS.length - 1];
       const leads = pplLeads.slice(consumed, consumed + target);
-      const replaceable = leads.filter(isReplaceable).length;
-      invoices.push({ invoiceNumber: idx + 1, target, leads, replaceable, rate: Math.min((replaceable / target) * 100, REPLACEMENT_CAP) });
+      const parts = replacementSummary(leads, idx + 1);
+      invoices.push({
+        invoiceNumber: idx + 1, target, leads,
+        replaceable: parts.owed, rate: Math.min((parts.owed / target) * 100, REPLACEMENT_CAP),
+        ...parts,
+      });
       consumed += target;
     }
     return invoices;
   }
-  // Each invoice's date range for the quick filters. The window is that invoice's own
-  // leads: the first lead's day through the last lead's day. A shared boundary day (invoice 1
-  // and 2 both have leads on 11/08; invoice 2 and 3 both have leads on 11/25) stays in both
-  // labels. Ad spend on that day is not given to both — see waOwnShare. The list is every
-  // invoice pplInvoices() has built, including one that is still filling, and grows when a
-  // new block of 50 starts.
+  // Each invoice's date range for the quick filters. A finished invoice runs from its first
+  // lead through its last. The one still filling runs from its first lead through today, and
+  // that end is recomputed every render (see syncInvoiceOptions) so a lead that arrived
+  // after the last visit is included without a stale end date. Ad spend on a day two
+  // invoices share is still split by that day's leads — see invoiceLeadsByDate.
   function pplInvoiceRanges() {
     const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
     const md = (iso) => Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8, 10));
@@ -111,10 +131,10 @@
       const filling = inv.leads.length < inv.target;
       const firstLead = inv.leads[0].createdDate;
       const lastLead = inv.leads[inv.leads.length - 1].createdDate;
-      const end = lastLead;
+      const end = filling ? toISO(pacificToday()) : lastLead;
       const r = {
         key: 'inv' + inv.invoiceNumber, start: firstLead, end, filling,
-        label: ordinal(inv.invoiceNumber) + ' invoice (' + md(firstLead) + ' – ' + md(lastLead) + (filling ? ', filling' : '') + ')',
+        label: ordinal(inv.invoiceNumber) + ' invoice (' + md(firstLead) + ' – ' + md(end) + (filling ? ', filling' : '') + ')',
       };
       // The next invoice starts the day after — or that same day, when leads past this invoice's
       // target came in on its last day.
@@ -157,6 +177,19 @@
       if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
       else sel.appendChild(group);
       group.innerHTML = pplInvoiceRanges().map((r) => '<option value="' + r.key + '">' + escapeHtml(r.label) + '</option>').join('');
+      // The filling invoice's end is today. If that option is already selected, move the
+      // applied range with it so a refresh picks up leads that arrived since the last visit.
+      const selected = /^inv(\d+)$/.exec(state.range.key || '');
+      if (selected) {
+        const live = pplInvoiceRanges()[Number(selected[1]) - 1];
+        if (live && (state.range.start !== live.start || state.range.end !== live.end)) {
+          state.range.start = live.start;
+          state.range.end = live.end;
+          const startEl = $('#range-start'), endEl = $('#range-end');
+          if (startEl) startEl.value = live.start || '';
+          if (endEl) endEl.value = live.end || '';
+        }
+      }
     }
     const opt = sel.querySelector('option[value="' + state.range.key + '"]');
     sel.value = opt ? state.range.key : 'custom';
@@ -255,7 +288,7 @@
     range: { key: 'all', start: null, end: null },
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
     // tile and chart then re-computes from the leads and spend that match.
-    filters: { status: null, campaign: null, program: 'agency', platform: null, reason: null },
+    filters: { status: null, campaign: null, program: 'agency', platform: null, reason: null, replaceReason: null },
     topStatuses: [],
     // KPI tile ordering: me is who's logged in (only 'Mark' gets the drag UI); layout holds the
     // saved order per program, fetched once and applied to every render until changed and saved.
@@ -439,10 +472,14 @@
   function leadsFor(skip, ignoreDate, basis) {
     const f = state.filters;
     const platformOf = f.platform && skip !== 'platform' ? campaignPlatform() : null;
-    // An invoice quick filter takes exactly that invoice's WA leads (by count, not date), so
-    // the invoice's last day doesn't pull in leads that belong to the next invoice.
+    // A finished invoice is its own 50 leads, so the shared last day does not also pull in
+    // the next invoice. The invoice still filling is a date window from its first lead
+    // through today — the same window as typing those dates by hand. Using the 50-count
+    // bucket there hid the other leads that arrived on its first day (3 leads on 11/25
+    // already belonged to invoice 2, so the button showed 12 while Nov 25–today showed 15).
     const inv = !ignoreDate ? selectedInvoice() : null;
-    const invLeads = inv ? new Set(inv.leads) : null;
+    const invMeta = inv ? pplInvoiceRanges()[inv.invoiceNumber - 1] : null;
+    const invLeads = inv && !(invMeta && invMeta.filling) ? new Set(inv.leads) : null;
     // With the Signed filter on, the date range picks leads by Signed Up Date (same as the Signed
     // Cases tile), so every case signed in the range is listed even if it came in earlier.
     const signedView = f.status && skip !== 'status' && (f.status === SIGNED || f.status === 'Signed');
@@ -463,6 +500,8 @@
       if (f.campaign && skip !== 'campaign' && (l.campaign || NO_CAMPAIGN) !== f.campaign) return false;
       if (f.program && skip !== 'program' && programFn(l) !== f.program) return false;
       if (f.reason && skip !== 'reason' && reasonOf(l) !== f.reason) return false;
+      if (f.replaceReason === 'out' && !replaceFlags(l).outOfState) return false;
+      if (f.replaceReason === 'phone' && !replaceFlags(l).invalidPhone) return false;
       if (platformOf && platformOf.get(l.campaign) !== f.platform) return false;
       return true;
     });
@@ -507,7 +546,7 @@
 
   // The program tabs are the view you're in, not a filter, so clearing filters keeps the program.
   function resetFilters() {
-    state.filters = { status: null, campaign: null, program: state.filters.program, platform: null, reason: null };
+    state.filters = { status: null, campaign: null, program: state.filters.program, platform: null, reason: null, replaceReason: null };
   }
 
   function toggleFilter(name, value) {
@@ -521,6 +560,7 @@
     if (name === 'campaign') return 'Campaign: ' + (value === NO_CAMPAIGN ? 'No campaign tag' : value);
     if (name === 'program') return 'Program: ' + programLabel(value);
     if (name === 'reason') return 'Rejected: ' + value;
+    if (name === 'replaceReason') return value === 'out' ? 'Out of state' : value === 'phone' ? 'Invalid phone' : value;
     return 'Platform: ' + value;
   }
   function renderFilterBar() {
@@ -635,7 +675,7 @@
         ['signed', 'Signed Cases', signed.toLocaleString('en-US'), 'signed up in this range', 'Click to show only signed cases'],
         ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date) ÷ leads (by created date)', ''],
         ['', 'Rejected', rejected.toLocaleString('en-US'), total ? pct((rejected / total) * 100) + ' of leads' : '', ''],
-        ['', 'Replacement Rate', pct(replacementRate), replaceable + ' of ' + pplInvoice.target + ' leads on invoice ' + pplInvoice.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%', ''],
+        ['', 'Replacement Rate', pct(replacementRate), (pplInvoice.approved != null ? 'Approved ' + pplInvoice.approved + ' (' + pplInvoice.flagged + ' flagged)' : replaceable + ' to replace') + ' on invoice ' + pplInvoice.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%', ''],
         ['', 'Revenue', money(revenue), '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads', ''],
         ['', 'Ad Spent', adSpent ? money(adSpent) : dash, waOwn ? money(walkerSpent) + ' Walker’s campaign + ' + money(waOwn) + ' our W2 WA ads' : 'already spent in Walker’s campaign on these leads', ''],
         ['', 'Profit', money(profit), pct(margin) + ' margin · revenue − ad spend', ''],
@@ -1414,6 +1454,26 @@
     return { walker, og, waDay };
   }
 
+  function stateCell(l) {
+    const st = (l.state || '').trim();
+    const loc = (l.caseLocation || '').trim();
+    if (!st && !loc) return '—';
+    if (loc && loc.toUpperCase() !== st.toUpperCase()) {
+      return escapeHtml(st || '—') + '<div class="email-cell">' + escapeHtml(loc) + '</div>';
+    }
+    return escapeHtml(st || loc);
+  }
+  function renderReplaceChips() {
+    const cur = state.filters.replaceReason || '';
+    const opts = [['', 'All'], ['out', 'Out of state'], ['phone', 'Invalid phone']];
+    const html = opts.map(([key, label]) =>
+      '<button type="button" class="chip' + (cur === key ? ' is-active' : '') + '" data-replace="' + key + '">' + escapeHtml(label) + '</button>'
+    ).join('');
+    const el = $('#replace-chips');
+    const elFull = $('#replace-chips-full');
+    if (el) el.innerHTML = html;
+    if (elFull) elFull.innerHTML = html;
+  }
   function renderLeadsTable(leads) {
     // Newest Signed Up Date first (Z–A); leads not signed yet follow, newest created first.
     const rows = leads.filter(matchesSearch).sort((a, b) =>
@@ -1456,6 +1516,7 @@
         '<td><div class="name-cell">' + escapeHtml(l.name || '(no name)') + '</div><div class="email-cell">' + escapeHtml(l.email || l.phone || '') + (l.email && l.phone ? ' &middot; ' + escapeHtml(l.phone) : '') + '</div></td>' +
         '<td>' + escapeHtml(l.contactMethod || dash) + '</td>' +
         '<td>' + escapeHtml(l.createdDate || dash) + '' + '</td>' +
+        '<td>' + stateCell(l) + '</td>' +
         '<td><span class="status-pill ' + statusClass(l.status) + '">' + escapeHtml(l.status || dash) + '</span>' + (l.subStatus ? '<div class="kpi-sub" style="margin-top:4px">' + escapeHtml(l.subStatus) + '</div>' : '') + '</td>' +
         '<td>' + escapeHtml(l.signedUpDate || dash) + '</td>' +
         '<td>' + escapeHtml(daysToQualify) + '</td>' +
@@ -1603,16 +1664,20 @@
     const shown = pplCurrentInvoice(state.range.end).invoiceNumber;
     const invoices = pplInvoices();
     const ranges = new Map(pplInvoiceRanges().map((r) => [r.key, r]));
-    $('#invoices-sub').textContent = 'out of state / no valid phone ÷ invoice target, capped at ' + REPLACEMENT_CAP + '%';
+    $('#invoices-sub').textContent = 'out of state + invalid phone, capped at ' + REPLACEMENT_CAP + '% of the invoice';
     $('#invoices-body').innerHTML = invoices.map((inv) => {
       const first = inv.leads.length ? inv.leads[0].createdDate : '';
       const last = inv.leads.length ? inv.leads[inv.leads.length - 1].createdDate : '';
       const filling = inv.leads.length < inv.target;
+      const big = inv.approved != null
+        ? 'Approved ' + inv.approved + ' <span class="panel-sub">(' + inv.flagged + ' flagged)</span>'
+        : String(inv.flagged);
+      const sub = inv.outOfState + ' out of state · ' + inv.invalidPhone + ' invalid phone';
       return '<tr class="is-clickable' + (inv.invoiceNumber === shown ? ' is-selected' : '') + '"' + (ranges.has('inv' + inv.invoiceNumber) ? ' data-invoice="inv' + inv.invoiceNumber + '"' : '') + '>' +
         '<td class="name-cell">Invoice ' + inv.invoiceNumber + (filling ? ' <span class="panel-sub">(filling)</span>' : '') + '</td>' +
         '<td>' + (first ? escapeHtml(first === last ? first : first + ' to ' + last) : '—') + '</td>' +
         '<td class="td-num num">' + inv.leads.length + ' / ' + inv.target + '</td>' +
-        '<td class="td-num num">' + inv.replaceable + '</td>' +
+        '<td class="td-num"><div class="num">' + big + '</div><div class="panel-sub">' + escapeHtml(sub) + '</div></td>' +
         '<td class="td-num num">' + pct(inv.rate) + '</td></tr>';
     }).join('');
   }
@@ -1636,6 +1701,7 @@
     renderDailyLeads();
     renderOrigins();
     renderChips();
+    renderReplaceChips();
     renderLeadsTable(leads);
     renderReasons();
     renderInvoices();
@@ -1663,6 +1729,8 @@
     if (platform) { e.stopPropagation(); toggleFilter('platform', platform.dataset.platform); return; }
     const chip = e.target.closest('.chip[data-status]');
     if (chip) { state.filters.status = chip.dataset.status || null; render(); return; }
+    const replaceChip = e.target.closest('.chip[data-replace]');
+    if (replaceChip) { state.filters.replaceReason = replaceChip.dataset.replace || null; render(); return; }
     const legend = e.target.closest('.legend-btn[data-status]');
     if (legend) { toggleFilter('status', legend.dataset.status); return; }
     const reasonRow = e.target.closest('tr[data-reason]');

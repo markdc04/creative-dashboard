@@ -68,25 +68,41 @@ function isBillable(date, indexWithinAug3to5, indexWithinMonth) {
   return true;
 }
 
+// A row is a duplicate when its notes say so, or when an earlier kept row already has the
+// same email or the same phone. The note wins even when it is the earlier row (Cristina
+// Enriquez, row 160, is marked "duplicate"; row 161 is the same person and is the one kept).
+// Among rows the note does not mark, the first one in sheet order is kept.
+function noteSaysDuplicate(note) { return /duplicate/i.test(note || ''); }
+function withoutDuplicateLeads(leads) {
+  const seenEmail = new Set();
+  const seenPhone = new Set();
+  const kept = [];
+  for (const l of leads) {
+    const phone = phone10(l.phone);
+    const emailRepeat = !!(l.email && seenEmail.has(l.email));
+    const phoneRepeat = !!(phone && seenPhone.has(phone));
+    if (noteSaysDuplicate(l.note) || emailRepeat || phoneRepeat) continue;
+    if (l.email) seenEmail.add(l.email);
+    if (phone) seenPhone.add(phone);
+    kept.push(l);
+  }
+  return kept;
+}
+
 // parseCSVRows (not the header-keyed parseCSV) so blank rows stay in place — the color map is
 // keyed by actual sheet row number, and the header-keyed parser silently drops blank rows, which
-// would throw every row after one off by one.
+// would throw every row after one off by one. Billing caps are applied after duplicates are
+// removed, so a repeated row does not take a billed slot or a share of that day's ad spend.
 function parseLeads(csv, colorByRow) {
   const rows = parseCSVRows(csv);
   const headers = (rows[0] || []).map((h) => h.trim());
   const col = (name) => headers.indexOf(name);
   const iDate = col('Date'), iName = col('Name'), iEmail = col('Email'), iPhone = col('Phone'), iStatus = col('Lead Status'), iReason = col('Reason for Rejection'), iReplacement = col('Replacement');
-  let aug3to5Seen = 0;
-  const monthSeen = {}; // 'YYYY-MM' -> count of leads already seen this month, in sheet order
-  const leads = rows.slice(1)
+  const parsed = rows.slice(1)
     .map((r, idx) => {
       const sheetRow = idx + 2; // row 1 is the header
       const note = (r[iStatus] || '').trim();
       const createdDate = toISODate(r[iDate]);
-      const augIdx = createdDate >= '2026-08-03' && createdDate <= '2026-08-05' ? aug3to5Seen++ : -1;
-      const month = createdDate ? createdDate.slice(0, 7) : null;
-      const monthIdx = month ? monthSeen[month] || 0 : -1;
-      if (month) monthSeen[month] = monthIdx + 1;
       const flagged = iReplacement >= 0 && /^(yes|y|true|x|1)$/i.test((r[iReplacement] || '').trim());
       return {
         name: (r[iName] || '').trim(),
@@ -96,12 +112,20 @@ function parseLeads(csv, colorByRow) {
         status: classifyByColor(colorByRow.get(sheetRow) || null, note),
         note,
         reason: (r[iReason] || '').trim(),
-        billable: createdDate ? isBillable(createdDate, augIdx, monthIdx) : true,
         replacement: flagged || isReplacement(createdDate),
       };
     })
     .filter((l) => l.createdDate && l.createdDate >= START_DATE && (l.name || l.email));
-  return leads;
+  const leads = withoutDuplicateLeads(parsed);
+  let aug3to5Seen = 0;
+  const monthSeen = {}; // 'YYYY-MM' -> count of kept leads already seen this month, in sheet order
+  return leads.map((l) => {
+    const augIdx = l.createdDate >= '2026-08-03' && l.createdDate <= '2026-08-05' ? aug3to5Seen++ : -1;
+    const month = l.createdDate.slice(0, 7);
+    const monthIdx = monthSeen[month] || 0;
+    monthSeen[month] = monthIdx + 1;
+    return { ...l, billable: isBillable(l.createdDate, augIdx, monthIdx) };
+  });
 }
 
 // One entry per Walker PPL log row, reduced to what the join and the daily counts need.

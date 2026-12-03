@@ -27,11 +27,43 @@ let cache = {
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
 const isTest = (...vals) => vals.some((v) => /\btest\b/i.test(v || ''));
 
-// "Lead Status" is typed by Ruy's team, not color-coded like Bryan's sheet — read it as text.
-function classifyStatus(s) {
-  if (/\bsign/i.test(s) && !/not signed|trying to/i.test(s)) return 'Signed';
+// "Lead Status" is a dropdown: Rejected, Chase, Client, or blank. Client is a signed case.
+// Notes use the same wording as Bryan: "signed" or "retained" (any case). "SENT RETAINER"
+// is a retainer sent, not a signature. "not retained", "DROPPED", and "trying to" do not count.
+function noteIsSigned(note) {
+  const n = note || '';
+  if (/\bdropped\b/i.test(n)) return false;
+  if (/\bnot\s+retained\b/i.test(n)) return false;
+  if (/trying to/i.test(n)) return false;
+  return /\bsigned\b/i.test(n) || /\bretained\b/i.test(n);
+}
+function classifyStatus(statusText, note) {
+  const s = (statusText || '').trim();
+  if (/^client$/i.test(s)) return 'Signed';
+  // A Rejected dropdown value stays rejected even when the note mentions signing someone up.
   if (/reject|declin|not a case|no case|dead|bad lead/i.test(s)) return 'Rejected';
+  if (noteIsSigned(note)) return 'Signed';
+  if (/\bsign/i.test(s) && !/not signed|trying to/i.test(s)) return 'Signed';
   return 'Reviewing';
+}
+
+// Same rule as Bryan: a "duplicate" note is dropped, and so is a later row with the same
+// email or phone. The noted duplicate does not become the kept row.
+function noteSaysDuplicate(note) { return /duplicate/i.test(note || ''); }
+function withoutDuplicateLeads(leads) {
+  const seenEmail = new Set();
+  const seenPhone = new Set();
+  const kept = [];
+  for (const l of leads) {
+    const phone = phone10(l.phone);
+    const emailRepeat = !!(l.email && seenEmail.has(l.email));
+    const phoneRepeat = !!(phone && seenPhone.has(phone));
+    if (noteSaysDuplicate(l.note) || noteSaysDuplicate(l.statusText) || emailRepeat || phoneRepeat) continue;
+    if (l.email) seenEmail.add(l.email);
+    if (phone) seenPhone.add(phone);
+    kept.push(l);
+  }
+  return kept;
 }
 
 function parseLeads(csv) {
@@ -45,7 +77,7 @@ function parseLeads(csv) {
         phone: (r['Phone'] || '').trim(),
         createdDate: toISODate(r['Date']),
         statusText,
-        status: classifyStatus(statusText),
+        status: classifyStatus(statusText, note),
         note,
         test: isTest(note, statusText, r['Name']),
       };
@@ -128,7 +160,7 @@ async function pollAll() {
     // (sharing turned off → an HTML login page) is treated as broken.
     if (!/^\s*Date,/i.test(crmCsv)) { console.warn(`[${new Date().toISOString()}] Ruy sheet looks broken — keeping last known-good`); return; }
     const allRows = parseLeads(crmCsv);
-    const leads = allRows.filter((l) => !l.test);
+    const leads = withoutDuplicateLeads(allRows.filter((l) => !l.test));
     const walkerLog = parseWalkerLog(walkerCsv);
     // A test marked only in Ruy's sheet (Walker's log has no such flag) is dropped from the
     // shared campaign's lead count too, so it doesn't dilute the CPL.

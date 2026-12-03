@@ -261,31 +261,68 @@ const MONTHS = { jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr:
 // (e.g. a budget bump effective the 21st) rather than a new flat figure for the whole month — a
 // second row for the same month with a day is a segment, not a duplicate ("month typed twice"
 // still only applies to two rows with the same month AND no day, or the same day).
+// The current sheet puts the contract in a small table whose header is "Month, Budget".
+// The month cell is a date (01/01/2026), and only the ad budget is filled in. The marketing
+// fee used to sit in the next column ($6,000 beside a $10,000 budget, $12,000 beside $20,000),
+// which is 60% of the budget. When that column is absent, the fee is still 60% of the budget
+// so the Sasooness page and the Overview keep the same contract.
+const FEE_SHARE_OF_BUDGET = 0.6;
+function monthCell(cell) {
+  const text = (cell || '').trim();
+  const named = /^([A-Za-z]+)(?:\s+(\d{1,2}))?$/.exec(text);
+  if (named && MONTHS[named[1].toLowerCase()]) return { m: MONTHS[named[1].toLowerCase()], day: named[2] ? Number(named[2]) : 1, year: null };
+  const iso = toISODate(text);
+  if (!iso) return null;
+  return { m: Number(iso.slice(5, 7)), day: Number(iso.slice(8, 10)) || 1, year: Number(iso.slice(0, 4)) };
+}
 function parseSchedule(csv) {
-  const seen = new Map(); // "month.day" -> { budget, fee }
+  const rows = parseCSVRows(csv);
+  const seen = new Map();
   const order = [];
-  for (const row of parseCSVRows(csv)) {
-    for (let c = 0; c < row.length - 2; c++) {
-      const cell = (row[c] || '').trim();
-      const dayMatch = /^([A-Za-z]+)\s+(\d{1,2})$/.exec(cell);
-      const m = MONTHS[(dayMatch ? dayMatch[1] : cell).toLowerCase()];
-      if (!m || !/\$/.test(row[c + 1] || '') || !/\$/.test(row[c + 2] || '')) continue;
-      const day = dayMatch ? Number(dayMatch[2]) : 1;
-      const key = m + '.' + day;
-      const budget = num(row[c + 1]), fee = num(row[c + 2]);
-      if (budget > 0 && fee >= 0 && !seen.has(key)) { seen.set(key, { budget, fee }); order.push({ m, day }); }
-      break;
+  const add = (m, day, year, budget, fee) => {
+    if (!(budget > 0) || fee < 0) return;
+    const key = (year || 0) + '.' + m + '.' + day;
+    if (seen.has(key)) return;
+    seen.set(key, { budget, fee, m, day, year });
+    order.push(key);
+  };
+  // Headered table: Month | Budget | (optional fee). Stops at the first non-month so the
+  // daily spend dates elsewhere on the tab are not read as monthly budgets.
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length - 1; c++) {
+      if (!/^month$/i.test((rows[r][c] || '').trim()) || !/budget/i.test((rows[r][c + 1] || '').trim())) continue;
+      for (let i = r + 1; i < rows.length; i++) {
+        const when = monthCell(rows[i][c]);
+        if (!when) break;
+        const budget = num(rows[i][c + 1]);
+        const feeCell = rows[i][c + 2];
+        const fee = feeCell != null && /\$/.test(String(feeCell)) ? num(feeCell) : budget * FEE_SHARE_OF_BUDGET;
+        add(when.m, when.day, when.year, budget, fee);
+      }
+    }
+  }
+  // Older layout: a month name with the budget and the fee in the next two cells.
+  if (!order.length) {
+    for (const row of rows) {
+      for (let c = 0; c < row.length - 2; c++) {
+        const when = monthCell(row[c]);
+        if (!when || when.year || !/\$/.test(row[c + 1] || '') || !/\$/.test(row[c + 2] || '')) continue;
+        add(when.m, when.day, null, num(row[c + 1]), num(row[c + 2]));
+        break;
+      }
     }
   }
   let year = 2026, prev = 0;
-  const withYear = order.map(({ m, day }) => {
-    if (m < prev) year++;
-    prev = m;
-    return { month: year + '-' + String(m).padStart(2, '0'), day, ...seen.get(m + '.' + day) };
+  const withYear = order.map((key) => {
+    const item = seen.get(key);
+    let y = item.year;
+    if (!y) {
+      if (item.m < prev) year++;
+      prev = item.m;
+      y = year;
+    }
+    return { month: y + '-' + String(item.m).padStart(2, '0'), day: item.day, budget: item.budget, fee: item.fee };
   });
-  // Chronological by (month, day) — a mid-month segment row can sit anywhere near its month's
-  // main row in the sheet, so encounter order alone (used only to detect a year rollover above)
-  // isn't reliable for the order contractForRange needs to walk them in.
   return withYear.sort((a, b) => (a.month === b.month ? a.day - b.day : a.month < b.month ? -1 : 1));
 }
 
@@ -565,4 +602,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet };
+module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule };

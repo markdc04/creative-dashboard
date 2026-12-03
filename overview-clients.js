@@ -172,15 +172,27 @@ function sasoonessRows(start, end) {
     }),
   ];
 }
+// Same walk as the Sasooness page's contractForRange: each day before September uses the
+// schedule row in effect that day, and a month past the last row keeps that last row.
 function scheduleFeeBeforeSeptember(schedule, start, end) {
   if (!schedule || !schedule.length) return 0;
+  const first = schedule[0].month + '-01';
+  const last = schedule[schedule.length - 1];
+  const from = start || first;
+  const to = end || (last.month < '2026-09' ? '2026-08-31' : last.month + '-28');
   let fee = 0;
-  for (const row of schedule) {
-    if (!row.month || row.month >= '2026-09') continue;
-    const monthEnd = row.month + '-31';
-    if (start && monthEnd < start) continue;
-    if (end && row.month + '-01' > end) continue;
-    fee += row.fee || 0;
+  for (let d = new Date(from + 'T00:00:00Z'), stop = new Date(to + 'T00:00:00Z'); d <= stop; d.setUTCDate(d.getUTCDate() + 1)) {
+    const key = d.toISOString().slice(0, 7);
+    if (key < schedule[0].month || key >= '2026-09') continue;
+    const day = d.getUTCDate();
+    let row = null;
+    for (const r of schedule) {
+      if (r.month > key || (r.month === key && r.day > day)) break;
+      row = r;
+    }
+    if (!row) continue;
+    const days = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
+    fee += (row.fee || 0) / days;
   }
   return fee;
 }

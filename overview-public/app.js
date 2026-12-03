@@ -20,15 +20,25 @@
     return '<span class="ov-click" data-d="' + (details.length - 1) + '" title="' + esc(title || 'Show the rows') + '">' + text + '</span>';
   }
   const td = (inner, title) => '<td class="num"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + inner + '</td>';
-  const colCount = () => (showAll ? 9 : 6);
+  const colCount = () => (showAll ? 10 : 7);
 
   function moneyCell(row, spec) {
+    if (row.unnetted && row.profit == null && row.revenue != null) {
+      return td(clickable(money(row.revenue) + '<div class="ov-kind">collected</div>', spec, row.profitNote || 'Payments received. Not a profit.'));
+    }
+    if (row.unnetted && row.profit == null) return td(dash(row.profitNote || 'Not combined'));
     if (row.profit == null) return td(quiet(row.error || 'No profit for this client'));
-    return td(clickable(money(row.profit), spec, money(row.profit)));
+    const label = row.unnetted ? money(row.profit) + '<div class="ov-kind">fee</div>' : money(row.profit);
+    return td(clickable(label, spec, row.profitNote || money(row.profit)));
   }
   function marginCell(row, spec) {
+    if (row.unnetted) return td(dash(row.marginNote || 'Not combined'));
     if (row.margin == null) return td(quiet(row.error || 'No margin for this client'));
     return td(clickable(pct(row.margin), spec));
+  }
+  function clientSpendCell(row) {
+    if (row.clientAdSpend == null) return td(dash(row.kind === 'PPL' ? 'Included in profit' : 'No client ad spend'));
+    return td(money(row.clientAdSpend), 'Paid by the client. Not subtracted from the fee or from payments.');
   }
 
   function renderFresh() {
@@ -67,7 +77,7 @@
     const el = $('#breakdown');
     el.hidden = !breakdownOpen;
     if (!breakdownOpen) { el.innerHTML = ''; return; }
-    const rows = (data.clients || []).map((c) => '<tr><td>' + esc(c.name) + '</td><td>' + (c.profit == null ? quiet(c.error) : clickable(money(c.profit), { kind: 'rows', who: c.key, what: 'profit' })) + '</td><td class="ov-muted">' + esc(c.source || '') + '</td></tr>').join('');
+    const rows = (data.clients || []).map((c) => '<tr><td>' + esc(c.name) + '</td><td>' + (c.profit == null ? (c.unnetted ? dash(c.profitNote) : quiet(c.error)) : clickable(money(c.profit), { kind: 'rows', who: c.key, what: 'profit' })) + '</td><td class="ov-muted">' + esc(c.source || '') + '</td></tr>').join('');
     el.innerHTML = '<table class="ov-mini"><thead><tr><th>Client</th><th>Profit</th><th>Where it comes from</th></tr></thead><tbody>' + rows + '</tbody></table>';
   }
 
@@ -84,7 +94,7 @@
 
   function renderTable() {
     const extraHead = showAll ? '<th class="num">Cost / lead</th><th class="num">Cost / case</th><th class="num">Revenue</th>' : '';
-    $('#client-head').innerHTML = '<tr><th class="ov-client">Client</th><th class="ov-dotcol" aria-label="Status"></th><th class="num">Leads</th><th class="num">Signed</th><th class="num">Profit</th><th class="num">Margin</th>' + extraHead + '</tr>';
+    $('#client-head').innerHTML = '<tr><th class="ov-client">Client</th><th class="ov-dotcol" aria-label="Status"></th><th class="num">Leads</th><th class="num">Signed</th><th class="num">Profit</th><th class="num">Margin</th><th class="num">Client ad spend</th>' + extraHead + '</tr>';
     document.querySelector('.ov-table').classList.toggle('is-full', showAll);
     $('#cols-btn').textContent = showAll ? 'Hide extra columns' : 'Show all columns';
     const groups = new Map();
@@ -103,23 +113,25 @@
       const s = sumOf(rows);
       const open = !collapsed.has(label);
       if (rows.length > 1) {
+        const spendKnown = rows.every((r) => r.clientAdSpend != null);
         const extra = showAll ? '<td></td><td></td>' + td(rows.every((r) => r.revenue != null) ? money(rows.reduce((a, r) => a + r.revenue, 0)) : quiet('')) : '';
         html += '<tr class="ov-state"><td class="ov-client"><button type="button" class="ov-state-btn" data-toggle-state="' + esc(label) + '"><span class="ov-chev' + (open ? ' is-open' : '') + '"></span>' + esc(label) + '</button></td><td></td>' +
           td(s.leads == null ? quiet('A client in this state has no lead count') : int(s.leads)) +
           td(s.signed == null ? quiet('A client in this state has no signed count') : int(s.signed)) +
           td(s.profit == null ? quiet('Profit is waiting on a source') : money(s.profit)) +
-          td(s.margin == null ? dash('') : pct(s.margin)) + extra + '</tr>';
+          td(s.margin == null ? dash('') : pct(s.margin)) +
+          td(spendKnown ? money(rows.reduce((a, r) => a + r.clientAdSpend, 0)) : dash('')) + extra + '</tr>';
         if (!open) continue;
       }
       for (const c of rows) {
-        const name = '<td class="ov-client"><div class="ov-name" title="' + esc(c.source || '') + '">' + (c.href ? '<a href="' + esc(c.href) + '">' + esc(c.name) + '</a>' : esc(c.name)) + '</div></td>';
+        const name = '<td class="ov-client"><div class="ov-name" title="' + esc(c.source || '') + '">' + (c.href ? '<a href="' + esc(c.href) + '">' + esc(c.name) + '</a>' : esc(c.name)) + (c.kind ? '<div class="ov-kind">' + esc(c.kind) + '</div>' : '') + '</div></td>';
         const dot = '<td class="ov-dotcol"><span class="ov-dot ' + c.status + '" title="' + esc(c.statusNote || WORD[c.status]) + '" aria-label="' + esc(WORD[c.status]) + '"></span></td>';
         const leads = c.leads == null ? td(quiet(c.error)) : td(clickable(int(c.leads), { kind: 'rows', who: c.key, what: 'leads' }));
         const signed = c.signed == null ? td(quiet(c.error)) : td(clickable(int(c.signed), { kind: 'rows', who: c.key, what: 'signed' }));
         const more = showAll
           ? td(c.costPerLead == null ? dash('') : money(c.costPerLead)) + td(c.costPerCase == null ? dash('') : money(c.costPerCase)) + td(c.revenue == null ? dash('') : money(c.revenue))
           : '';
-        html += '<tr class="ov-row">' + name + dot + leads + signed + moneyCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + marginCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + more + '</tr>';
+        html += '<tr class="ov-row">' + name + dot + leads + signed + moneyCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + marginCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + clientSpendCell(c) + more + '</tr>';
       }
     }
     $('#client-body').innerHTML = html || '<tr><td class="ov-quiet" colspan="' + span + '">No clients loaded yet.</td></tr>';
@@ -172,7 +184,7 @@
     renderKpis();
     renderBreakdown();
     renderTable();
-    $('#legend').textContent = 'Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
+    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
   }
 
   function load(force) {

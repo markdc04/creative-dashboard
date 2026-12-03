@@ -543,23 +543,10 @@
   // the day it reached Sasooness: that day's campaign spend divided by every lead Walker logged
   // from the campaign that day, whatever its status. Summing the sent leads' daily costs gives the
   // ad spend already used on Sasooness's leads.
+  // Same function the Overview uses. Charged on the lead's created date, and a day with no
+  // Walker lead total is not charged (a lead is not given the whole day's spend).
   function partnerDeduction(leads) {
-    const sent = new Map();
-    for (const l of leads) {
-      const o = l.origin;
-      if (!o || !o.campaignId || !l.createdDate) continue;
-      const key = o.campaignId + '|' + l.createdDate;
-      if (!sent.has(key)) sent.set(key, { campaignId: o.campaignId, date: l.createdDate, n: 0 });
-      sent.get(key).n++;
-    }
-    const nameOf = new Map(state.walker.campaigns.map((c) => [c.campaignId, c.name]));
-    const days = [...sent.values()].map((x) => {
-      const spend = state.walker.spendDaily.filter((r) => r.campaignId === x.campaignId && r.date === x.date).reduce((a, r) => a + r.spend, 0);
-      const walkerLeads = state.walker.leadsDaily.filter((r) => r.campaignId === x.campaignId && r.date === x.date).reduce((a, r) => a + r.leads, 0);
-      const cpl = walkerLeads > 0 ? spend / walkerLeads : 0;
-      return { ...x, name: nameOf.get(x.campaignId) || x.campaignId, spend, walkerLeads, cpl, deduct: x.n * cpl };
-    }).sort((a, b) => b.date.localeCompare(a.date));
-    return { days, total: days.reduce((a, d) => a + d.deduct, 0) };
+    return ClientMath.sharedCampaignSpend(leads, state.walker, { floorAtSent: false, dateOf: function (l) { return l.createdDate; } });
   }
 
   // The contract's ad budget and marketing fee are monthly amounts from the Sasooness tab, one

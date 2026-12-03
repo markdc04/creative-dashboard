@@ -743,7 +743,8 @@ function refreshWalker() {
 function logClientRows() {
   try {
     const view = clientMetrics.build({ band: 0.15, yesterday: pacificYesterday(Date.now()) });
-    console.log('overview rows: ' + view.clients.map((c) => c.name + ' leads=' + c.leads + ' signed=' + c.signed + ' spend=' + (c.cost == null ? 'blank' : Math.round(c.cost)) + ' profit=' + (c.profit == null ? 'blank' : Math.round(c.profit)) + (c.error ? ' [' + c.error + ']' : '')).join(' || '));
+    const cents = (n) => n == null ? 'blank' : (Math.round(n * 100) / 100).toFixed(2);
+    console.log('overview rows: ' + view.clients.map((c) => c.name + ' [' + (c.kind || '') + '] leads=' + c.leads + ' signed=' + c.signed + ' spend=' + cents(c.cost) + ' clientSpend=' + cents(c.clientAdSpend) + ' profit=' + cents(c.profit) + (c.error ? ' [' + c.error + ']' : '')).join(' || '));
   } catch (err) {
     console.error('overview rows:', err.message);
   }

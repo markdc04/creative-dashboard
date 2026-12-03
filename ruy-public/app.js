@@ -172,30 +172,9 @@
   // What Ruy's leads cost in the shared campaigns, day by day. A lead's cost lands on the day it
   // was created: that day's campaign spend divided by every lead the campaign produced that day
   // (Walker, Bryan and Ruy together), times the leads that went to Ruy that day.
+  // Same function the Overview uses (shared/client-math.js).
   function dailyDeduction(leads) {
-    const sent = new Map(); // campaignId|date -> count
-    for (const l of leads) {
-      const o = l.origin;
-      if (!o || !o.campaignId || !l.createdDate) continue;
-      // Charged on the day the shared campaign logged the lead — the same day it's counted in
-      // that day's lead total (the client's own sheet is occasionally a day off).
-      const key = o.campaignId + '|' + (o.walkerDate || l.createdDate);
-      sent.set(key, (sent.get(key) || 0) + 1);
-    }
-    const nameOf = new Map(state.walker.campaigns.map((c) => [c.campaignId, c.name]));
-    const days = [...sent.entries()].map(([key, n]) => {
-      const [campaignId, date] = key.split('|');
-      const spend = state.walker.spendDaily.filter((r) => r.campaignId === campaignId && r.date === date).reduce((a, r) => a + r.spend, 0);
-      const day = state.walker.leadsDaily.filter((r) => r.campaignId === campaignId && r.date === date);
-      const sum = (k) => day.reduce((a, r) => a + (r[k] || 0), 0);
-      // Every lead the campaign produced that day, for every buyer (Walker + Bryan + Ruy). Never
-      // fewer than the leads sent here, so a lead can't be charged more than the day's spend.
-      const walkerLeads = Math.max(sum('leads'), n);
-      const split = { walker: sum('walker'), bryan: sum('bryan'), ruy: sum('ruy') };
-      const cpl = walkerLeads > 0 ? spend / walkerLeads : 0;
-      return { campaignId, date, name: nameOf.get(campaignId) || campaignId, n, spend, walkerLeads, split, cpl, deduct: n * cpl };
-    }).sort((a, b) => b.date.localeCompare(a.date));
-    return { days, total: days.reduce((a, d) => a + d.deduct, 0) };
+    return ClientMath.sharedCampaignSpend(leads, state.walker);
   }
 
   // ================= KPI row =================

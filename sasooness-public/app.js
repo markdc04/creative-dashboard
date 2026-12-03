@@ -216,6 +216,70 @@
     const m = /^inv(\d+)$/.exec(state.range.key || '');
     return m ? pplInvoices()[Number(m[1]) - 1] || null : null;
   }
+  // To Replace and Replacement Rate for a set of leads. A picked invoice uses that row of the
+  // Replacements table, approved override included, so the tiles match the table. Any other
+  // range counts the leads in the range: an invoice whose leads all sit inside the range
+  // contributes its table owed (the approved number, when one is set) and its target, and
+  // leftover leads contribute their own flags. All time used to fall through to the filling
+  // invoice, which is why the rate sat at 0% for invoice 3 no matter what was selected.
+  function replacementOf(leads, invoice) {
+    if (invoice) {
+      return {
+        wholeInvoice: true, invoiceNumber: invoice.invoiceNumber, owed: invoice.replaceable,
+        flagged: invoice.flagged, outOfState: invoice.outOfState, invalidPhone: invoice.invalidPhone,
+        approved: invoice.approved, rate: invoice.rate, target: invoice.target, wholeCount: 1,
+      };
+    }
+    const set = new Set(leads || []);
+    let owed = 0, flagged = 0, outOfState = 0, invalidPhone = 0, target = 0, wholeCount = 0;
+    const covered = new Set();
+    for (const inv of pplInvoices()) {
+      if (!inv.leads.length || !inv.leads.every((l) => set.has(l))) continue;
+      wholeCount++;
+      owed += inv.replaceable;
+      flagged += inv.flagged;
+      outOfState += inv.outOfState;
+      invalidPhone += inv.invalidPhone;
+      target += inv.target;
+      for (const l of inv.leads) covered.add(l);
+    }
+    const partial = [];
+    for (const l of set) {
+      if (covered.has(l) || programOfLead(l) !== 'ppl') continue;
+      partial.push(l);
+    }
+    const part = replacementSummary(partial, null);
+    owed += part.flagged;
+    flagged += part.flagged;
+    outOfState += part.outOfState;
+    invalidPhone += part.invalidPhone;
+    target += partial.length;
+    const rate = target > 0 ? Math.min((owed / target) * 100, REPLACEMENT_CAP) : 0;
+    return {
+      wholeInvoice: false, invoiceNumber: null, owed, flagged, outOfState, invalidPhone,
+      approved: null, rate, target, wholeCount,
+    };
+  }
+  function toReplaceDisplay(rep) {
+    const breakdown = rep.outOfState + ' out of state · ' + rep.invalidPhone + ' invalid phone';
+    if (rep.wholeInvoice && rep.approved != null) {
+      return { value: 'Approved ' + rep.approved, sub: rep.flagged + ' flagged · ' + breakdown };
+    }
+    return { value: rep.flagged.toLocaleString('en-US'), sub: breakdown };
+  }
+  function replacementRateNote(rep) {
+    if (rep.wholeInvoice) {
+      const head = rep.approved != null
+        ? 'Approved ' + rep.approved + ' (' + rep.flagged + ' flagged)'
+        : rep.owed + ' to replace';
+      return head + ' on invoice ' + rep.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%';
+    }
+    const where = rep.wholeCount
+      ? ' across ' + rep.wholeCount + ' invoice' + (rep.wholeCount === 1 ? '' : 's')
+      : ' in this range';
+    const extra = rep.owed !== rep.flagged ? ' (' + rep.flagged + ' flagged)' : '';
+    return rep.owed + ' to replace' + extra + where + ', capped at ' + REPLACEMENT_CAP + '%';
+  }
   // Splits a combined budget pool into what's left of the earlier tranche(s) vs. the later
   // top-up, assuming spend draws down the earlier money first (FIFO) — so the newer tranche only
   // starts showing a drawdown once the older one hits zero.
@@ -491,7 +555,7 @@
       if (signedView) { if (!ignoreDate && !inRange(l.signedUpDate)) return false; }
       else if (invLeads && programOfLead(l) === 'ppl' && l.createdDate >= PPL_BUDGET_FROM) { if (!invLeads.has(l)) return false; }
       else if (!ignoreDate && !inRange(l.createdDate)) return false;
-      if (f.status && skip !== 'status') {
+      if (f.status && skip !== 'status' && skip !== 'summary') {
         if (f.status === SIGNED || f.status === 'Signed') { if (!isSignedCase(l)) return false; }
         else if (f.status === 'Rejected' || f.status === 'Reviewing') { if (statusBucket(l) !== f.status) return false; }
         else if (f.status === OTHER_STATUSES) { if (state.topStatuses.includes(l.status || '(blank)')) return false; }
@@ -500,8 +564,8 @@
       if (f.campaign && skip !== 'campaign' && (l.campaign || NO_CAMPAIGN) !== f.campaign) return false;
       if (f.program && skip !== 'program' && programFn(l) !== f.program) return false;
       if (f.reason && skip !== 'reason' && reasonOf(l) !== f.reason) return false;
-      if (f.replaceReason === 'out' && !replaceFlags(l).outOfState) return false;
-      if (f.replaceReason === 'phone' && !replaceFlags(l).invalidPhone) return false;
+      if (f.replaceReason === 'out' && skip !== 'replace' && skip !== 'summary' && !replaceFlags(l).outOfState) return false;
+      if (f.replaceReason === 'phone' && skip !== 'replace' && skip !== 'summary' && !replaceFlags(l).invalidPhone) return false;
       if (platformOf && platformOf.get(l.campaign) !== f.platform) return false;
       return true;
     });
@@ -645,11 +709,11 @@
     if (program === 'ppl') {
       // WA leads don't come from our own ad account, but Walker's shared campaign deduction
       // (same day-by-day method as Bryan/PPL) still applies, so spend and CPL are real numbers.
-      // Replacement Rate is per invoice: the invoice being filled as of the picked range's end
-      // date (or today, with no range) — so picking 9/21-11/07 shows invoice 1.
+      // Budget Left stays on the invoice the range ends in. To Replace and Replacement Rate
+      // follow the selected invoice, or the leads in the range when no invoice is picked.
       const pplInvoice = pplCurrentInvoice(state.range.end);
-      const replaceable = pplInvoice.replaceable;
-      const replacementRate = pplInvoice.rate;
+      const rep = replacementOf(leads, selectedInvoice());
+      const toReplace = toReplaceDisplay(rep);
       // Two kinds of WA lead: Lead Prosper WA (bought at $425 each) and OG WA (our own W2 WA
       // Google campaign, paid for by its ad spend). Revenue is what the WA budget is drawn by:
       // $425 per Lead Prosper lead plus the OG WA ad spend passed through at cost.
@@ -674,8 +738,8 @@
         ['leads', 'Total Leads', total.toLocaleString('en-US'), ogCount ? lpCount + ' Lead Prosper + ' + ogCount + ' OG WA' : programLabel(program) + ' program', 'Click to clear the filters'],
         ['signed', 'Signed Cases', signed.toLocaleString('en-US'), 'signed up in this range', 'Click to show only signed cases'],
         ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date) ÷ leads (by created date)', ''],
-        ['', 'Rejected', rejected.toLocaleString('en-US'), total ? pct((rejected / total) * 100) + ' of leads' : '', ''],
-        ['', 'Replacement Rate', pct(replacementRate), (pplInvoice.approved != null ? 'Approved ' + pplInvoice.approved + ' (' + pplInvoice.flagged + ' flagged)' : replaceable + ' to replace') + ' on invoice ' + pplInvoice.invoiceNumber + ', capped at ' + REPLACEMENT_CAP + '%', ''],
+        ['', 'To Replace', toReplace.value, toReplace.sub, ''],
+        ['', 'Replacement Rate', pct(rep.rate), replacementRateNote(rep), ''],
         ['', 'Revenue', money(revenue), '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads', ''],
         ['', 'Ad Spent', adSpent ? money(adSpent) : dash, waOwn ? money(walkerSpent) + ' Walker’s campaign + ' + money(waOwn) + ' our W2 WA ads' : 'already spent in Walker’s campaign on these leads', ''],
         ['', 'Profit', money(profit), pct(margin) + ' margin · revenue − ad spend', ''],
@@ -820,10 +884,14 @@
   // state over to the new label (and drop any old custom title so the new name shows).
   function renameLegacyTile(layout) {
     if (!layout) return layout;
-    const OLD = 'CPC + Marketing Fee', NEW = 'Client CPC';
-    if (Array.isArray(layout.order)) layout.order = layout.order.map((l) => (l === OLD ? NEW : l));
-    if (layout.hidden && OLD in layout.hidden) { layout.hidden[NEW] = layout.hidden[OLD]; delete layout.hidden[OLD]; }
-    if (layout.titles) delete layout.titles[OLD];
+    // "CPC + Marketing Fee" was renamed "Client CPC". The PPL "Rejected" tile is now "To Replace"
+    // and has to keep the spot a saved layout gave the old tile.
+    const renames = [['CPC + Marketing Fee', 'Client CPC'], ['Rejected', 'To Replace']];
+    for (const [OLD, NEW] of renames) {
+      if (Array.isArray(layout.order)) layout.order = layout.order.map((l) => (l === OLD ? NEW : l));
+      if (layout.hidden && OLD in layout.hidden) { layout.hidden[NEW] = layout.hidden[OLD]; delete layout.hidden[OLD]; }
+      if (layout.titles) delete layout.titles[OLD];
+    }
     return layout;
   }
   function reorderByLabels(list, order) {
@@ -1249,21 +1317,37 @@
     const selected = state.filters.program;
     const groups = new Map(PROGRAMS.map((p) => [p.key, []]));
     for (const l of leads) groups.get(programOfLead(l)).push(l);
+    const pplView = state.filters.program === 'ppl';
+    const metricHead = $('#program-metric-th');
+    if (metricHead) metricHead.textContent = pplView ? 'To replace' : 'Rejected';
     const cls = (key, empty) => 'is-clickable' + (empty ? ' row-muted' : '') + (selected === key ? ' is-selected' : selected ? ' is-dim' : '');
+    const rejectedCount = (list) => list.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
+    const metricCell = (key, list) => {
+      // On the PPL tab the column is to-replace. Agency's rejected count stays on the Agency tab.
+      if (!pplView) return '<td class="td-num num">' + rejectedCount(list).toLocaleString('en-US') + '</td>';
+      if (key !== 'ppl') return '<td class="td-num num">—</td>';
+      const shown = toReplaceDisplay(replacementOf(list, selectedInvoice()));
+      return '<td class="td-num"><div class="num">' + escapeHtml(shown.value) + '</div><div class="panel-sub">' + escapeHtml(shown.sub) + '</div></td>';
+    };
     const line = (key, list) => {
       const signed = signedGroups.get(key).length;
-      const rejected = list.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
       return '<tr class="' + cls(key, list.length === 0) + '" data-program="' + key + '"><td class="name-cell">' + escapeHtml(programLabel(key)) + '</td>' +
         '<td class="td-num num">' + list.length.toLocaleString('en-US') + '</td>' +
         '<td class="td-num num">' + signed.toLocaleString('en-US') + '</td>' +
         '<td class="td-num num">' + (list.length ? pct((signed / list.length) * 100) : '—') + '</td>' +
-        '<td class="td-num num">' + rejected.toLocaleString('en-US') + '</td></tr>';
+        metricCell(key, list) + '</tr>';
     };
     let html = '';
     for (const [key, list] of groups) html += line(key, list);
     const signedAll = signedLeads.length;
-    const rejectedAll = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
-    html += '<tr class="row-total"><td>Total</td><td class="td-num num">' + leads.length.toLocaleString('en-US') + '</td><td class="td-num num">' + signedAll.toLocaleString('en-US') + '</td><td class="td-num num">' + (leads.length ? pct((signedAll / leads.length) * 100) : '—') + '</td><td class="td-num num">' + rejectedAll.toLocaleString('en-US') + '</td></tr>';
+    let totalMetric;
+    if (pplView) {
+      const shown = toReplaceDisplay(replacementOf(groups.get('ppl') || [], selectedInvoice()));
+      totalMetric = '<td class="td-num"><div class="num">' + escapeHtml(shown.value) + '</div><div class="panel-sub">' + escapeHtml(shown.sub) + '</div></td>';
+    } else {
+      totalMetric = '<td class="td-num num">' + rejectedCount(leads).toLocaleString('en-US') + '</td>';
+    }
+    html += '<tr class="row-total"><td>Total</td><td class="td-num num">' + leads.length.toLocaleString('en-US') + '</td><td class="td-num num">' + signedAll.toLocaleString('en-US') + '</td><td class="td-num num">' + (leads.length ? pct((signedAll / leads.length) * 100) : '—') + '</td>' + totalMetric + '</tr>';
     $('#source-body').innerHTML = html;
   }
 
@@ -1331,9 +1415,8 @@
     const total = leads.length;
     // Signed by Signed Up Date within the window, not Created Date — same rule as renderKpis.
     const signed = state.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
-    const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
-    // Same rule as renderKpis: the invoice being filled as of the window's end date.
-    const replacementRate = pplCurrentInvoice(win.end).rate;
+    const rep = replacementOf(leads, null);
+    const toReplace = rep.flagged;
     const waOwn = waOwnDays(win.start, win.end).total;
     const adSpent = partnerDeduction(leads).total + waOwn;
     const cpl = total > 0 ? adSpent / total : 0;
@@ -1342,8 +1425,8 @@
     const costPerCase = signed > 0 ? adSpent / signed : 0;
     const profit = revenue - adSpent;
     return {
-      'Total Leads': total, 'Signed Cases': signed, 'Conversion Rate': total ? (signed / total) * 100 : 0, 'Rejected': rejected,
-      'Replacement Rate': replacementRate, 'Revenue': revenue, 'Ad Spent': adSpent, 'Profit': profit, 'CPL (Cost / Lead)': cpl,
+      'Total Leads': total, 'Signed Cases': signed, 'Conversion Rate': total ? (signed / total) * 100 : 0, 'To Replace': toReplace,
+      'Replacement Rate': rep.rate, 'Revenue': revenue, 'Ad Spent': adSpent, 'Profit': profit, 'CPL (Cost / Lead)': cpl,
       'Budget Left': budgetLeft, 'Cost / Case': costPerCase, 'Client CPC': signed > 0 ? revenue / signed : 0,
     };
   }
@@ -1385,15 +1468,29 @@
 
   // ================= status summary (full breakdown of raw CRM status values) =================
   function renderStatusSummary() {
-    const leads = leadsFor('status');
-    const groups = statusGroups(leads);
+    const ppl = state.filters.program === 'ppl';
+    const leads = leadsFor(ppl ? 'summary' : 'status');
     const total = leads.length;
+    const sub = document.querySelector('#status-summary-panel .panel-sub');
+    if (sub) sub.textContent = ppl ? 'to replace, then the other statuses' : 'click a row to filter by status';
     const sf = state.filters.status;
     const isSelected = (key) => sf === key || (sf === SIGNED && isSignedStatus(key));
     const row = ([key, count]) => '<tr class="is-clickable' + (isSelected(key) ? ' is-selected' : sf ? ' is-dim' : '') + '" data-status-row="' + escapeHtml(key) + '"><td class="name-cell">' + escapeHtml(key) + '</td>' +
       '<td class="td-num num">' + count.toLocaleString('en-US') + '</td>' +
       '<td class="td-num num">' + (total ? pct((count / total) * 100) : '—') + '</td></tr>';
-    let html = groups.map(row).join('');
+    // PPL no longer has a Rejected row. Out of state and invalid phone take that place.
+    let html = '';
+    if (ppl) {
+      const rep = replacementOf(leads, selectedInvoice());
+      const rf = state.filters.replaceReason;
+      const reasonRow = (label, count, key) => '<tr class="is-clickable' + (rf === key ? ' is-selected' : rf ? ' is-dim' : '') + '" data-replace-row="' + key + '"><td class="name-cell">' + escapeHtml(label) + '</td>' +
+        '<td class="td-num num">' + count.toLocaleString('en-US') + '</td>' +
+        '<td class="td-num num">' + (total ? pct((count / total) * 100) : '—') + '</td></tr>';
+      html += reasonRow('Out of state', rep.outOfState, 'out');
+      html += reasonRow('Invalid phone', rep.invalidPhone, 'phone');
+    }
+    const groups = statusGroups(leads).filter(([key]) => !(ppl && /reject/i.test(key)));
+    html += groups.map(row).join('');
     html += '<tr class="row-total"><td>Total</td><td class="td-num num">' + total.toLocaleString('en-US') + '</td><td class="td-num num">' + (total ? '100%' : '—') + '</td></tr>';
     $('#status-summary-body').innerHTML = html;
   }
@@ -1661,7 +1758,8 @@
     const panel = $('#invoices-panel');
     panel.hidden = state.filters.program !== 'ppl';
     if (panel.hidden) return;
-    const shown = pplCurrentInvoice(state.range.end).invoiceNumber;
+    const picked = selectedInvoice();
+    const shown = picked ? picked.invoiceNumber : null;
     const invoices = pplInvoices();
     const ranges = new Map(pplInvoiceRanges().map((r) => [r.key, r]));
     $('#invoices-sub').textContent = 'out of state + invalid phone, capped at ' + REPLACEMENT_CAP + '% of the invoice';
@@ -1741,6 +1839,8 @@
     if (campaignRow) { toggleFilter('campaign', campaignRow.dataset.campaign); return; }
     const programRow = e.target.closest('tr[data-program]');
     if (programRow) { state.filters.program = programRow.dataset.program; render(); return; }
+    const replaceRow = e.target.closest('tr[data-replace-row]');
+    if (replaceRow) { toggleFilter('replaceReason', replaceRow.dataset.replaceRow); return; }
     const statusRow = e.target.closest('tr[data-status-row]');
     if (statusRow) { toggleFilter('status', statusRow.dataset.statusRow); return; }
     const segment = e.target.closest('[data-segment]');

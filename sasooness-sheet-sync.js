@@ -1,6 +1,6 @@
 // Writes a live snapshot of the Sasooness dashboard out to a Google Sheet, for anyone who'd
 // rather glance at a spreadsheet than open the dashboard. Mirrors the core metrics from
-// sasooness-public/app.js's renderKpis (Total Leads, Signed, Conversion Rate, Rejected, Revenue,
+// sasooness-public/app.js's renderKpis (Total Leads, Signed, Conversion Rate, To Replace / Rejected, Revenue,
 // Ad Spend, Profit) for both programs (PPL and Agency), plus a week-by-week trend tab (with an
 // embedded line chart) and a per-lead detail tab carrying the converting ad/campaign — the same
 // fields the dashboard's own lead table shows. Deliberately leaves out the Agency contract's
@@ -51,6 +51,10 @@ function partnerDeduction(leads, walker) {
   return total;
 }
 
+function replaceFlags(l) {
+  const reason = (l.subStatus || '').toLowerCase();
+  return { outOfState: reason.includes('out of state'), invalidPhone: reason.includes('valid phone') };
+}
 function buildSummaryRows(leads, program, data) {
   const total = leads.length;
   // Signed follows programOfSigned across every lead, not only this program's lead list,
@@ -62,7 +66,19 @@ function buildSummaryRows(leads, program, data) {
   rows.push(['Total Leads', total, '']);
   rows.push(['Signed Cases', signed, total ? `of ${total} leads` : '']);
   rows.push(['Conversion Rate', pct(conversionRate), 'signed ÷ leads']);
-  rows.push(['Rejected', rejected, total ? pct((rejected / total) * 100) + ' of leads' : '']);
+  if (program === 'ppl') {
+    let outOfState = 0, invalidPhone = 0, flagged = 0;
+    for (const l of leads) {
+      const f = replaceFlags(l);
+      if (!f.outOfState && !f.invalidPhone) continue;
+      flagged++;
+      if (f.outOfState) outOfState++;
+      if (f.invalidPhone) invalidPhone++;
+    }
+    rows.push(['To Replace', flagged, `${outOfState} out of state · ${invalidPhone} invalid phone`]);
+  } else {
+    rows.push(['Rejected', rejected, total ? pct((rejected / total) * 100) + ' of leads' : '']);
+  }
 
   if (program === 'ppl') {
     const adSpent = partnerDeduction(leads, data.walker);

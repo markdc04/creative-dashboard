@@ -44,7 +44,7 @@
 
 .ov-table-bar { display: flex; justify-content: flex-end; margin: 36px 0 12px; }
 .ov-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; table-layout: fixed; }
-.ov-table th.ov-client { width: 28%; }
+.ov-table th.ov-client { width: 24%; }
 .ov-table th.ov-dotcol { width: 36px; }
 .ov-table.is-full th.ov-client { width: 18%; }
 .ov-table th, .ov-table td { font-family: Inter, sans-serif; border: 0; background: transparent; }

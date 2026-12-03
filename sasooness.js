@@ -62,7 +62,7 @@ const SOURCE_CODES = { LS004: 'OG' };
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
   weekly: [], trackerRows: [],
-  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), updatedAt: null,
+  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), updatedAt: null, lastError: null,
 };
 
 // Signed is Status alone (column I on the Lead Tracker CRM sheet) — SubStatus (column J) holds
@@ -469,7 +469,9 @@ async function pollAll() {
     cache.metaCampaignDaily = metaCampaignDaily;
     cache.metaAdCampaigns = metaAdCampaigns;
     cache.updatedAt = Date.now();
+    cache.lastError = null;
   } catch (err) {
+    cache.lastError = err.message;
     console.error('Sasooness poll error:', err.message);
   }
 }
@@ -553,7 +555,7 @@ function getData() {
   };
   return {
     leads, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
-    campaignSpend, walker, settings: { schedule: cache.schedule }, updatedAt: cache.updatedAt,
+    campaignSpend, walker, settings: { schedule: cache.schedule }, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 

@@ -18,7 +18,7 @@ const PIPELINE_DOC_ID = '1sJod1nVa3bA6sQiQtVMhi2mWvmlQVNwAZZBQFLiJ2J0';
 const PIPELINE_GID = '673977822'; // "B2B GHL Synced"
 const FIRST_ATTRIBUTION_GID = '0'; // "B2B decending" - its Date is the lead's first attribution
 
-let cache = { leads: [], leadsDaily: [], adSpendDaily: [], adSpendByAdName: [], adSpendByAdNameDaily: [], ads: [], updatedAt: null };
+let cache = { leads: [], leadsDaily: [], adSpendDaily: [], adSpendByAdName: [], adSpendByAdNameDaily: [], ads: [], updatedAt: null, lastError: null };
 
 const pacificDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit' });
 function leadDate(v) {
@@ -137,7 +137,9 @@ async function pollAll() {
     cache.adSpendByAdName = [...spendByAdName.entries()].map(([adName, spend]) => ({ adName, spend: Math.round(spend * 100) / 100 }));
     cache.adSpendByAdNameDaily = [...spendByAdNameDate.values()].map((r) => ({ ...r, spend: Math.round(r.spend * 100) / 100 }));
     cache.updatedAt = Date.now();
+    cache.lastError = null;
   } catch (err) {
+    cache.lastError = err.message;
     console.error('B2B poll error:', err.message);
   }
 }
@@ -145,7 +147,7 @@ async function pollAll() {
 function getData() {
   return {
     leads: cache.leads, leadsDaily: cache.leadsDaily, adSpendDaily: cache.adSpendDaily,
-    adSpendByAdName: cache.adSpendByAdName, adSpendByAdNameDaily: cache.adSpendByAdNameDaily, ads: cache.ads, updatedAt: cache.updatedAt,
+    adSpendByAdName: cache.adSpendByAdName, adSpendByAdNameDaily: cache.adSpendByAdNameDaily, ads: cache.ads, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 

@@ -21,7 +21,7 @@ const AD_NAMES_DOC_ID = '1u0jJNfvnWZQsBaC6lmn0vhabtNuwI1yS0WchV2WYnAs';
 
 let cache = {
   leads: [], walkerLeadsDaily: [], spendDaily: [],
-  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(), updatedAt: null,
+  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(), updatedAt: null, lastError: null,
 };
 
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
@@ -199,7 +199,9 @@ async function pollAll() {
     cache.usedCampaignIds = usedCampaignIds;
     cache.testKeys = testKeys;
     cache.updatedAt = Date.now();
+    cache.lastError = null;
   } catch (err) {
+    cache.lastError = err.message;
     console.error('Ruy poll error:', err.message);
   }
 }
@@ -222,7 +224,7 @@ function getData() {
   });
   return {
     leads: cache.leads, walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
-    updatedAt: cache.updatedAt,
+    updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 

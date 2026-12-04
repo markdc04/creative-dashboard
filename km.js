@@ -1,5 +1,5 @@
 // KM Law Firm PLLC — signed cases come from the "Getloud Active Client" workbook's ALL CLIENT
-// CASES tab (KM's own block). Leads before CUTOFF come from that workbook's ALL LEADS tab
+// CASES tab (KM's own block). Each converted intake is its own case. Leads before CUTOFF come from that workbook's ALL LEADS tab
 // (Sub account "km law", one row per person). Leads on and after CUTOFF come from the
 // "KM Law (PA)" tab of a separate workbook, one row per person. Ad spend is the KM Law Meta
 // campaign (shared Meta export) plus the Google campaign that includes KM, filtered out of the
@@ -36,26 +36,23 @@ function updateGoogleSpend(rows) {
   cache.updatedAt = Date.now();
 }
 
-// KM's block is the first eight columns of ALL CLIENT CASES (other clients sit to the right).
+// KM's block is the first eight columns of ALL CLIENT CASES (other clients sit to the right
+// and are not read here). Each converted intake is its own signed case, so a second row for
+// the same person counts again. A row the sheet worker moved out is blank in A–D; campaign,
+// ad set, and ad formulas in E–G can still show a value and must not create a case.
 // The AD column holds either an ad ID or a plain ad name; IDs are resolved to names when known.
 function parseCases(csv) {
-  const byKey = new Map();
+  const cases = [];
   const clean = (v) => String(v || '').replace(/[\u200b\ufeff]/g, '').trim();
   for (const r of parseCSVRows(csv).slice(2)) {
-    const [intake, conversion, name, email, , , ad] = r.map(clean);
-    if (!toISODate(conversion) || !name) continue;
-    const rawKey = email.toLowerCase();
-    // One signed case per person. Different people can share one email (Skylur, Reauchean and
-    // Charles Epps; Shanna and Gabrielle Lawrence; Mark and Ronald Schrecengost), and some rows
-    // carry no email or a placeholder like "Not in body" — so the key is email + name, never the
-    // email alone, and a row without an email still counts. A person entered twice (same email,
-    // same name) is still one case, dated by the earlier conversion.
-    const key = (rawKey.includes('@') ? rawKey : '') + '|' + name.toLowerCase().replace(/\s+/g, ' ');
-    const c = { name, email: rawKey, intakeDate: toISODate(intake), conversionDate: toISODate(conversion), ad };
-    const prev = byKey.get(key);
-    if (!prev || c.conversionDate < prev.conversionDate) byKey.set(key, c);
+    const cells = r.map(clean);
+    const [intake, conversion, name, email, , , ad] = cells;
+    if (![intake, conversion, name, email].some(Boolean)) continue;
+    const conversionDate = toISODate(conversion);
+    if (!conversionDate || !name) continue;
+    cases.push({ name, email: email.toLowerCase(), intakeDate: toISODate(intake), conversionDate, ad });
   }
-  return [...byKey.values()];
+  return cases;
 }
 
 // Each figure sits directly under its label cell ("$/Lead" -> 35, "AD Budget" -> 20000), so find the
@@ -312,4 +309,4 @@ function getData() {
   return { cases, leadsDaily: cache.leadsDaily, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };
+module.exports = { pollAll, updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };

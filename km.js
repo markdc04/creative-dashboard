@@ -1,7 +1,7 @@
 // KM Law Firm PLLC — signed cases come from the "Getloud Active Client" workbook's ALL CLIENT
 // CASES tab (KM's own block). Leads before CUTOFF come from that workbook's ALL LEADS tab
 // (Sub account "km law", one row per person). Leads on and after CUTOFF come from the
-// "KM Law (PA)" tab of a separate workbook, counted as raw rows. Ad spend is the KM Law Meta
+// "KM Law (PA)" tab of a separate workbook, one row per person. Ad spend is the KM Law Meta
 // campaign (shared Meta export) plus the Google campaign that includes KM, filtered out of the
 // main tracker's already-fetched spend. The fee and ad budget still come from the KM Law tab.
 const https = require('https');
@@ -72,31 +72,45 @@ function parseSettings(csv) {
   return { feePerLead: below('$/lead'), monthlyAdBudget: below('ad budget') };
 }
 
+function normLeadEmail(v) { return String(v || '').trim().toLowerCase(); }
+function normLeadName(v) { return String(v || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+function dailyFromPeople(people) {
+  const byDate = new Map();
+  for (const p of people) byDate.set(p.date, (byDate.get(p.date) || 0) + 1);
+  return [...byDate.entries()].map(([date, leads]) => ({ date, leads })).sort((a, b) => (a.date < b.date ? -1 : 1));
+}
 // One lead per person (earliest date), matching on email OR phone since the same person is often
-// entered twice under different emails, reduced to per-day counts so no contact details reach the
-// browser. Only dates before CUTOFF are kept from this series; on/after CUTOFF, parseKmLeadsSheet
-// supplies the raw row counts instead.
-function parseLeadsDaily(csv) {
-  const people = []; // { date }
+// entered twice under different emails. A row with neither is matched on name. Reduced to per-day
+// counts so no contact details reach the browser. Only dates before CUTOFF are kept from this
+// series; on/after CUTOFF, the KM Law (PA) tab supplies the people, deduped the same way and
+// not counted again when they already appear before the cutoff.
+function peopleFromAllLeads(csv) {
+  const people = [];
   const byEmail = new Map();
   const byPhone = new Map();
+  const byName = new Map();
   for (const r of parseCSV(csv)) {
     if ((r['Sub account'] || '').trim().toLowerCase() !== 'km law') continue;
     const date = toISODate(r['Date']);
-    const email = (r['Email'] || '').trim().toLowerCase();
+    const email = normLeadEmail(r['Email']);
     const phone = phone10(r['Phone']);
-    const key = email || phone || r['GHL Contact ID'] || '';
+    const name = normLeadName(r['Name']);
+    // Same key as before: a row with no email, phone, or GHL id is not a lead. Name is kept
+    // on the person so a later KM Law (PA) row with no email or phone can still match them.
+    const key = email || phone || String(r['GHL Contact ID'] || '').trim() || '';
     if (!date || !key) continue;
     const existing = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || null;
-    const person = existing || { date };
+    const person = existing || { date, email, phone, name };
     if (!existing) people.push(person);
     else if (date < person.date) person.date = date;
     if (email) byEmail.set(email, person);
     if (phone) byPhone.set(phone, person);
+    if (!email && !phone && name) byName.set(name, person);
   }
-  const byDate = new Map();
-  for (const p of people) byDate.set(p.date, (byDate.get(p.date) || 0) + 1);
-  return [...byDate.entries()].map(([date, leads]) => ({ date, leads })).sort((a, b) => (a.date < b.date ? -1 : 1));
+  return people;
+}
+function parseLeadsDaily(csv) {
+  return dailyFromPeople(peopleFromAllLeads(csv));
 }
 
 // Reads use the dashboard's read-only Sheets credential (OAUTH_CLIENT_ID/SECRET/REFRESH_TOKEN),
@@ -164,24 +178,76 @@ function fetchNewLeadsValues() {
   ).then((j) => j.values || []));
 }
 
-// Every data row is a lead. No Sub account filter and no email/phone dedup — a person entered
-// twice counts twice. Date cells look like "2026-10-06 4:03:08"; the day is the first 10 chars.
-function parseKmLeadsSheet(values) {
-  const byDate = new Map();
+// Date cells look like "2026-10-06 4:03:08"; the day is the first 10 characters, as written.
+// Each person counts once: email or phone, otherwise name, and the earliest row is kept.
+function peopleFromKmSheet(values) {
   const rows = values || [];
   if (!rows.length) return [];
   const headers = (rows[0] || []).map((h) => String(h || '').trim());
-  const dateCol = headers.indexOf('Date');
-  const col = dateCol === -1 ? 0 : dateCol;
+  const col = (name, fallback) => { const i = headers.indexOf(name); return i === -1 ? fallback : i; };
+  const dateCol = col('Date', 0);
+  const nameCol = col('Name', 1);
+  const emailCol = col('Email', 2);
+  const phoneCol = col('Phone', 3);
+  const people = [];
+  const byEmail = new Map();
+  const byPhone = new Map();
+  const byName = new Map();
   for (const row of rows.slice(1)) {
-    const date = String((row && row[col]) || '').trim().slice(0, 10);
+    const date = String((row && row[dateCol]) || '').trim().slice(0, 10);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
-    byDate.set(date, (byDate.get(date) || 0) + 1);
+    const email = normLeadEmail(row && row[emailCol]);
+    const phone = phone10(row && row[phoneCol]);
+    const name = normLeadName(row && row[nameCol]);
+    if (!email && !phone && !name) continue;
+    const existing = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || ((!email && !phone && name) ? byName.get(name) : null) || null;
+    const person = existing || { date, email, phone, name };
+    if (!existing) people.push(person);
+    else if (date < person.date) person.date = date;
+    if (email) byEmail.set(email, person);
+    if (phone) byPhone.set(phone, person);
+    if (!email && !phone && name) byName.set(name, person);
   }
-  return [...byDate.entries()].map(([date, leads]) => ({ date, leads })).sort((a, b) => (a.date < b.date ? -1 : 1));
+  return people;
+}
+function parseKmLeadsSheet(values) {
+  return dailyFromPeople(peopleFromKmSheet(values));
 }
 
-// Old deduped counts strictly before CUTOFF, new-tab raw counts on and after it.
+// Old deduped people strictly before CUTOFF, new-tab people on and after it. Someone already
+// counted before the cutoff is not counted again.
+function combinePeople(oldPeople, newPeople) {
+  const people = [];
+  const byEmail = new Map();
+  const byPhone = new Map();
+  const byName = new Map();
+  const remember = (person, p) => {
+    if (p.email) byEmail.set(p.email, person);
+    if (p.phone) byPhone.set(p.phone, person);
+    if (p.name) byName.set(p.name, person);
+  };
+  // The pre-cutoff people are already one per person. Place them as they are, including two
+  // people who share a name but not an email or phone.
+  for (const p of oldPeople || []) {
+    if (!p.date || p.date >= CUTOFF) continue;
+    const person = { date: p.date, email: p.email || '', phone: p.phone || '', name: p.name || '' };
+    people.push(person);
+    remember(person, person);
+  }
+  for (const p of newPeople || []) {
+    if (!p.date || p.date < CUTOFF) continue;
+    const existing = (p.email && byEmail.get(p.email)) || (p.phone && byPhone.get(p.phone)) || ((!p.email && !p.phone && p.name) ? byName.get(p.name) : null) || null;
+    if (!existing) {
+      const person = { date: p.date, email: p.email || '', phone: p.phone || '', name: p.name || '' };
+      people.push(person);
+      remember(person, person);
+    } else {
+      if (existing.date >= CUTOFF && p.date < existing.date) existing.date = p.date;
+      remember(existing, p);
+    }
+  }
+  return people;
+}
 function combineLeadsDaily(oldDaily, newDaily) {
   const byDate = new Map();
   for (const r of oldDaily || []) if (r.date && r.date < CUTOFF) byDate.set(r.date, r.leads);
@@ -193,11 +259,11 @@ function combineLeadsDaily(oldDaily, newDaily) {
 // small to be real (HTML or a broken share — it has to still supply 30 days before the cutoff),
 // or when the combined series itself is under 30 days. A thrown fetch never reaches here.
 function nextLeadsDaily(previous, leadsCsv, newValues) {
-  const newDaily = parseKmLeadsSheet(newValues);
-  if (!newDaily.some((r) => r.date >= CUTOFF)) return { leadsDaily: previous, reason: 'no rows on/after ' + CUTOFF };
-  const oldDaily = parseLeadsDaily(leadsCsv);
-  const preCutoffDays = oldDaily.filter((r) => r.date < CUTOFF).length;
-  const combined = combineLeadsDaily(oldDaily, newDaily);
+  const newPeople = peopleFromKmSheet(newValues).filter((p) => p.date >= CUTOFF);
+  if (!newPeople.length) return { leadsDaily: previous, reason: 'no rows on/after ' + CUTOFF };
+  const oldPeople = peopleFromAllLeads(leadsCsv);
+  const preCutoffDays = new Set(oldPeople.filter((p) => p.date < CUTOFF).map((p) => p.date)).size;
+  const combined = dailyFromPeople(combinePeople(oldPeople, newPeople));
   if (preCutoffDays < 30 || combined.length < 30) {
     return { leadsDaily: previous, reason: 'old ' + preCutoffDays + ' days before cutoff, combined ' + combined.length + ' days' };
   }

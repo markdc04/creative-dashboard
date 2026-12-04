@@ -2,6 +2,7 @@
 // three intake tabs, one per lead source) with their ad spend per campaign (Google, filtered out
 // of the main tracker's already-fetched spend; Meta, from the shared export) and per-campaign
 // lead counts (from the UTM tags on the ALL LEADS tab).
+const https = require('https');
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, num, toISODate, phone10 } = require('./csv-utils');
 const { metaDailyFor, metaCampaignDailyFor, metaAdCampaignsFor } = require('./meta-spend');
@@ -18,6 +19,15 @@ const INTAKE_TABS = [
   { channel: 'Lead Prosper WA', gid: '541453763' },
   { channel: 'OG WA', gid: '171826738' },
 ];
+// "Walker PPL Leads - loudrnwcpa", tab "Sasoones (WA)" — the same workbook km.js reads.
+// The tab starts 2026-12-02. From that day it is the WA lead source; the Lead Prosper WA
+// and OG WA intake tabs still supply every earlier day. Rows are deduped by email or phone
+// so a person already counted (Lisa Moss, 2026-11-21) is not added again. Same OAuth read
+// as km.js, with the public CSV as a fallback.
+const WA_LEADS_DOC_ID = '1yu4UlX3wwe11NZvDO1RZ2S5vFMAcGHTOISRNVULq1l0';
+const WA_LEADS_GID = '403097557';
+const WA_LEADS_TAB = 'Sasoones (WA)';
+const WA_CUTOFF = '2026-12-02';
 
 // CRM-tracked leads with case management detail (Status/SubStatus/Case Type/Signed Up Date).
 const LEADS_B_DOC_ID = '1lQLiBZRZ93cgc1KVCFbgHT_EoCibGvjwOstkQ6runG8';
@@ -78,6 +88,138 @@ function isSigned(l) {
   return l.source === 'crm' && statusIs(l.status, 'Signed Up');
 }
 function normEmail(v) { return String(v || '').trim().toLowerCase(); }
+
+// Reads use the dashboard's read-only Sheets credential, same exchange as km.js.
+let waToken = null, waTokenExpiry = 0;
+function waAccessToken() {
+  if (waToken && Date.now() < waTokenExpiry - 60000) return Promise.resolve(waToken);
+  const body = new URLSearchParams({
+    client_id: process.env.OAUTH_CLIENT_ID, client_secret: process.env.OAUTH_CLIENT_SECRET,
+    refresh_token: process.env.OAUTH_REFRESH_TOKEN, grant_type: 'refresh_token',
+  }).toString();
+  return new Promise((resolve, reject) => {
+    const req = https.request('https://oauth2.googleapis.com/token', {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (!json.access_token) return reject(new Error('token refresh failed'));
+          waToken = json.access_token; waTokenExpiry = Date.now() + (json.expires_in || 3600) * 1000;
+          resolve(waToken);
+        } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(15000, () => req.destroy(new Error('token request timed out')));
+    req.end(body);
+  });
+}
+function waGetJson(url) {
+  return waAccessToken().then((t) => new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { Authorization: 'Bearer ' + t } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        try {
+          const json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          if (res.statusCode >= 400) return reject(new Error('sheets ' + res.statusCode + ': ' + ((json.error && json.error.message) || '')));
+          resolve(json);
+        } catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(90000, () => req.destroy(new Error('sheets request timed out')));
+  }));
+}
+function rowsFromValues(values) {
+  const rows = values || [];
+  if (!rows.length) return [];
+  const headers = (rows[0] || []).map((h) => String(h || '').trim());
+  return rows.slice(1).filter((row) => (row || []).some((cell) => String(cell || '').trim())).map((row) => {
+    const obj = {};
+    headers.forEach((h, i) => { if (h) obj[h] = row[i] == null ? '' : String(row[i]); });
+    return obj;
+  });
+}
+let cachedWaRange = '';
+function fetchWaSheetValues() {
+  const rangeReady = cachedWaRange
+    ? Promise.resolve(cachedWaRange)
+    : waGetJson(`https://sheets.googleapis.com/v4/spreadsheets/${WA_LEADS_DOC_ID}?fields=${encodeURIComponent('sheets.properties')}`).then((meta) => {
+      const found = (meta.sheets || []).find((s) => String(((s || {}).properties || {}).sheetId) === WA_LEADS_GID);
+      const title = (found && found.properties && found.properties.title) || WA_LEADS_TAB;
+      cachedWaRange = `'${String(title).replace(/'/g, "''")}'!A:S`;
+      return cachedWaRange;
+    });
+  return rangeReady.then((range) => waGetJson(
+    `https://sheets.googleapis.com/v4/spreadsheets/${WA_LEADS_DOC_ID}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`
+  ).then((j) => rowsFromValues(j.values || [])));
+}
+async function fetchWaLeadRows() {
+  if (process.env.OAUTH_CLIENT_ID && process.env.OAUTH_REFRESH_TOKEN) {
+    try { return await fetchWaSheetValues(); }
+    catch (err) { console.warn(`[${new Date().toISOString()}] Sasoones (WA) OAuth read failed (${err.message}) — trying the public CSV`); }
+  }
+  const text = await fetchText(csvUrl(WA_LEADS_GID, WA_LEADS_DOC_ID));
+  if (!text || text.trimStart().startsWith('<')) throw new Error('Sasoones (WA) CSV is not readable');
+  return parseCSV(text);
+}
+// Contact Source on this tab is "Sasoones - ARA (Google) - WA", our own Google campaign,
+// which is the OG WA channel. A Lead Prosper source would stay Lead Prosper WA.
+function waChannelOf(row) {
+  return /lead prosper/i.test(row['Contact Source'] || '') ? 'Lead Prosper WA' : 'OG WA';
+}
+// From WA_CUTOFF, the Sasoones (WA) tab replaces the two WA intake tabs. Earlier intake rows
+// stay. A new-tab row whose email or phone is already on one of those earlier rows is the
+// same person (Lisa Moss) and is not added again.
+function applyWaLeadSource(intakeSets, waRows) {
+  const fresh = (waRows || []).map((r) => ({ ...r, _date: toISODate(r['Date'] || r.Date) })).filter((r) => r._date && r._date >= WA_CUTOFF);
+  if (!fresh.length) return { applied: false, added: 0, dropped: 0 };
+  const seenEmail = new Set();
+  const seenPhone = new Set();
+  let dropped = 0;
+  for (const set of intakeSets) {
+    if (set.channel !== 'Lead Prosper WA' && set.channel !== 'OG WA') continue;
+    const keep = [];
+    for (const row of set.rows) {
+      const date = toISODate(row['Date']);
+      if (date && date >= WA_CUTOFF) { dropped++; continue; }
+      keep.push(row);
+      const email = normEmail(row['Email']);
+      const phone = phone10(row['Phone']);
+      if (email) seenEmail.add(email);
+      if (phone) seenPhone.add(phone);
+    }
+    set.rows = keep;
+  }
+  const byChannel = new Map(intakeSets.map((s) => [s.channel, s]));
+  let added = 0;
+  fresh.sort((a, b) => a._date.localeCompare(b._date) || String(a.Name || a['Name'] || '').localeCompare(String(b.Name || b['Name'] || '')));
+  for (const row of fresh) {
+    const email = normEmail(row['Email'] || row.Email);
+    const phone = phone10(row['Phone'] || row.Phone);
+    if ((email && seenEmail.has(email)) || (phone && seenPhone.has(phone))) continue;
+    const channel = waChannelOf(row);
+    const set = byChannel.get(channel);
+    if (!set) continue;
+    set.rows.push({
+      Date: row._date,
+      Name: row['Name'] || row.Name || '',
+      Email: row['Email'] || row.Email || '',
+      Phone: row['Phone'] || row.Phone || '',
+      'Lead Status': row['Lead Status'] || '',
+      'Reason for Rejection': '',
+      'Opportunity ID (Lead Docket)': '',
+    });
+    if (email) seenEmail.add(email);
+    if (phone) seenPhone.add(phone);
+    added++;
+  }
+  return { applied: true, added, dropped };
+}
 
 // The same person often turns up under two emails (a work and a personal one) with one phone
 // number, so people are matched on email OR phone. When two records are the same person the one
@@ -457,6 +599,13 @@ async function pollAll() {
       metaAdCampaignsFor(CAMPAIGN_PATTERN),
     ]);
     const intakeSets = INTAKE_TABS.map((t, i) => ({ channel: t.channel, rows: parseCSV(intakeCsvs[i]) }));
+    try {
+      const waRows = await fetchWaLeadRows();
+      const applied = applyWaLeadSource(intakeSets, waRows);
+      if (!applied.applied) console.warn(`[${new Date().toISOString()}] Sasoones (WA) has no rows on/after ${WA_CUTOFF} — keeping the intake tabs for those days`);
+    } catch (err) {
+      console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
+    }
     const rowsB = parseCSV(csvB);
     if (intakeSets[0].rows.length < 10 || rowsB.length < 10) {
       console.warn(`[${new Date().toISOString()}] Sasooness leads sheet looks broken (OG=${intakeSets[0].rows.length}, CRM=${rowsB.length} rows) — keeping last known-good leads`);
@@ -602,4 +751,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule };
+module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, WA_CUTOFF, WA_LEADS_TAB };

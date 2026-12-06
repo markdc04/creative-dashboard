@@ -349,8 +349,7 @@ function b2bSheets(data) {
     const qualified = ls.filter(isQualified).length;
     const won = leads.filter((l) => isWon(l) && inK(l.closeDate || l.date, k));
     const revenue = won.reduce((a, l) => a + (B2B_DEAL_VALUES[(l.name || '').trim().toLowerCase()] || 0), 0);
-    const fromEarlier = (l) => k !== 'all' && !!l.firstDate && l.firstDate.slice(0, 7) < k; // same rule as b2b-public/app.js
-    const paidQualified = ls.filter((l) => isQualified(l) && isPaid(l) && !fromEarlier(l)).length;
+    const paidQualified = ls.filter((l) => isQualified(l) && isPaid(l)).length;
     return { leads: ls.length, paidLeads: ls.filter(isPaid).length, spend, qualified, paidQualified, won, revenue };
   };
   const cols = (m) => [

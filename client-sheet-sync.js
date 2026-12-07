@@ -337,9 +337,10 @@ function kmSheets(data) {
 
 // ---------- B2B ----------
 const B2B_DEAL_VALUES = { 'ruy mireles': 25000 }; // same list as b2b-public/app.js
+const isOnboarding = (l) => /^loudr client onboarding$/i.test((l.source || '').trim()); // same rule as b2b-public/app.js
 const isQualified = (l) => /^qualified$/i.test(l.status || '');
 const isWon = (l) => /^won\b/i.test(l.stage || '');
-const isPaid = (l) => !/^(referral|organic)$/i.test((l.utmContent || '').trim()); // same rule as b2b-public/app.js
+const isPaid = (l) => !/^(referral|organic|direct( traffic)?)?$/i.test((l.utmContent || '').trim()) && !isOnboarding(l); // same rule as b2b-public/app.js
 function b2bSheets(data) {
   const leads = data.leads || [];
   const inK = (d, k) => k === 'all' || (d || '').slice(0, 7) === k;

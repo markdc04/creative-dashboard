@@ -372,6 +372,7 @@
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
     // tile and chart then re-computes from the leads and spend that match.
     filters: { status: null, campaign: null, program: 'agency', platform: null, reason: null, replaceReason: null },
+    deductCampaign: '',
     topStatuses: [],
     // KPI tile ordering: me is who's logged in (only 'Mark' gets the drag UI); layout holds the
     // saved order per program, fetched once and applied to every render until changed and saved.
@@ -672,6 +673,31 @@
   function partnerDeduction(leads) {
     return ClientMath.sharedCampaignSpend(leads, state.walker, { floorAtSent: false, dateOf: function (l) { return l.createdDate; } });
   }
+  // One breakdown for the Ad Spent tile and the Day by day table. Walker rows are
+  // that day's campaign spend × leads sent ÷ the campaign's own leads. W2 WA is
+  // Sasooness's campaign, so the whole day is included.
+  function adSpendBreakdown(leads) {
+    const walker = partnerDeduction(leads);
+    const own = state.filters.program === 'ppl' ? waOwnDays(state.range.start, state.range.end) : { days: [], total: 0 };
+    const rows = [
+      ...walker.days.map((d) => ({ ...d, campaign: d.name || d.campaignId || 'Walker' })),
+      ...own.days.map((d) => ({
+        date: d.date, campaign: d.name || 'W2 WA', spend: d.spend,
+        walkerLeads: d.leads, n: d.leads, cpl: d.leads > 0 ? d.spend / d.leads : 0, deduct: d.spend,
+      })),
+    ].sort((a, b) => b.date.localeCompare(a.date) || String(a.campaign).localeCompare(String(b.campaign)));
+    const byCampaign = new Map();
+    for (const row of rows) {
+      const cur = byCampaign.get(row.campaign) || { campaign: row.campaign, spend: 0, sent: 0, deduct: 0 };
+      cur.spend += row.spend; cur.sent += row.n; cur.deduct += row.deduct;
+      byCampaign.set(row.campaign, cur);
+    }
+    return {
+      rows,
+      campaigns: [...byCampaign.values()].sort((a, b) => b.deduct - a.deduct),
+      total: walker.total + own.total,
+    };
+  }
 
   // The contract's ad budget and marketing fee are monthly amounts from the Sasooness tab, one
   // row per month normally — but a month can have a second row for a mid-month rate change (e.g.
@@ -741,9 +767,10 @@
       // $425 per Lead Prosper lead plus the OG WA ad spend passed through at cost.
       const lpCount = leads.filter(isLpWa).length;
       const ogCount = total - lpCount;
-      const waOwn = spendFor().reduce((a, r) => a + r.spend, 0);
-      const walkerSpent = partnerDeduction(leads).total;
-      const adSpent = walkerSpent + waOwn;
+      const adParts = adSpendBreakdown(leads);
+      const waOwn = adParts.campaigns.filter((c) => /\bWA\b/.test(c.campaign) && !/agency/i.test(c.campaign)).reduce((a, c) => a + c.deduct, 0);
+      const walkerSpent = adParts.total - waOwn;
+      const adSpent = adParts.total;
       const cpl = total > 0 && adSpent > 0 ? adSpent / total : 0;
       // Washington revenue is always $425 × every WA lead, nothing else added.
       const revenue = PPL_PRICE_PER_LEAD * total;
@@ -1667,8 +1694,6 @@
     const leads = leadsFor().filter((l) => l.origin && l.origin.campaignId).slice().sort((a, b) => (b.createdDate || '').localeCompare(a.createdDate || ''));
     const dash = '—';
 
-    const ded = partnerDeduction(leads);
-
     $('#origin-sub').textContent = leads.length ? leads.length + ' leads' : '';
     $('#origin-empty').hidden = leads.length > 0;
     $('#origin-body').innerHTML = leads.map((l) => {
@@ -1684,29 +1709,44 @@
       '</tr>';
     }).join('');
 
-    // On the WA tab our own W2 WA campaign (from 11/13) is a second source: every dollar of its
-    // spend is Sasooness's, spread over that day's OG WA leads.
-    const wa = state.filters.program === 'ppl' ? waOwnDays(state.range.start, state.range.end) : { days: [], total: 0 };
-    const waLeads = wa.days.reduce((t, d) => t + d.leads, 0);
-
-    // Two decimals here so every step can be checked by hand: spend ÷ Walker leads = cost per
-    // lead; cost per lead × leads sent = Sasooness's ad spend for the day.
+    // Walker's WA campaign and our W2 WA campaign, same dollars as the Ad Spent tile.
+    const parts = adSpendBreakdown(leadsFor());
     const cents = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const sentTotal = ded.days.reduce((t, d) => t + d.n, 0) + waLeads;
-    const dayRows = [
-      ...ded.days,
-      ...wa.days.map((d) => ({ date: d.date, name: d.name, spend: d.spend, walkerLeads: d.leads, n: d.leads, cpl: d.cpl, deduct: d.spend })),
-    ].sort((a, b) => b.date.localeCompare(a.date));
-    $('#deduct-days-body').innerHTML = dayRows.map((d) => (
-      '<tr><td>' + escapeHtml(d.date) + '</td><td class="name-cell">' + escapeHtml(d.name) + '</td>' +
+    const sub = $('#deduct-sub');
+    if (sub) {
+      sub.textContent = parts.campaigns.length
+        ? parts.campaigns.map((c) => c.campaign + ' ' + cents(c.deduct)).join(' · ') + ' · total ' + cents(parts.total)
+        : 'No ad spend in this range';
+    }
+    const chips = $('#deduct-campaign-chips');
+    if (chips) {
+      const names = parts.campaigns.map((c) => c.campaign);
+      if (state.deductCampaign && !names.includes(state.deductCampaign)) state.deductCampaign = '';
+      const opts = [['', 'All campaigns'], ...names.map((n) => [n, n])];
+      chips.innerHTML = opts.map(([key, label]) =>
+        '<button type="button" class="chip' + (state.deductCampaign === key ? ' is-active' : '') + '" data-deduct-campaign="' + escapeHtml(key) + '">' + escapeHtml(label) + '</button>'
+      ).join('');
+    }
+    const shown = state.deductCampaign ? parts.rows.filter((d) => d.campaign === state.deductCampaign) : parts.rows;
+    const rowHtml = (d) => '<tr><td>' + escapeHtml(d.date) + '</td><td class="name-cell">' + escapeHtml(d.campaign) + '</td>' +
       '<td class="td-num num">' + cents(d.spend) + '</td>' +
       '<td class="td-num num">' + d.walkerLeads.toLocaleString('en-US') + '</td>' +
       '<td class="td-num num">' + d.n + '</td>' +
       '<td class="td-num num">' + (d.cpl ? cents(d.cpl) : dash) + '</td>' +
-      '<td class="td-num num">' + (d.deduct ? cents(d.deduct) : dash) + '</td></tr>'
-    )).join('') + (dayRows.length
-      ? '<tr class="row-total"><td>Total</td><td></td><td></td><td></td><td class="td-num num">' + sentTotal + '</td><td></td><td class="td-num num">' + cents(ded.total + wa.total) + '</td></tr>'
-      : '<tr class="row-muted"><td colspan="7">No leads to show for this range.</td></tr>');
+      '<td class="td-num num">' + (d.deduct ? cents(d.deduct) : dash) + '</td></tr>';
+    const subtotal = (label, list) => {
+      const sent = list.reduce((t, d) => t + d.n, 0);
+      const deduct = list.reduce((t, d) => t + d.deduct, 0);
+      return '<tr class="row-total"><td colspan="2">' + escapeHtml(label) + '</td><td></td><td></td>' +
+        '<td class="td-num num">' + sent.toLocaleString('en-US') + '</td><td></td><td class="td-num num">' + cents(deduct) + '</td></tr>';
+    };
+    let html = shown.map(rowHtml).join('');
+    if (!shown.length) html = '<tr class="row-muted"><td colspan="7">No ad spend in this range.</td></tr>';
+    else if (!state.deductCampaign) {
+      html += parts.campaigns.map((c) => subtotal(c.campaign, parts.rows.filter((d) => d.campaign === c.campaign))).join('');
+      html += subtotal('Total', parts.rows);
+    } else html += subtotal(state.deductCampaign, shown);
+    $('#deduct-days-body').innerHTML = html;
   }
 
   // ================= leads per day (Main Landing Page + Lead Prosper AZ combined) =================
@@ -1864,6 +1904,8 @@
     }
     const platform = e.target.closest('[data-platform]');
     if (platform) { e.stopPropagation(); toggleFilter('platform', platform.dataset.platform); return; }
+    const deductChip = e.target.closest('.chip[data-deduct-campaign]');
+    if (deductChip) { state.deductCampaign = deductChip.dataset.deductCampaign || ''; render(); return; }
     const chip = e.target.closest('.chip[data-status]');
     if (chip) { state.filters.status = chip.dataset.status || null; render(); return; }
     const replaceChip = e.target.closest('.chip[data-replace]');

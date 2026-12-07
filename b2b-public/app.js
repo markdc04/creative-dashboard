@@ -139,12 +139,15 @@
 
   // Leads matching every active filter except `skip`. Leads are dated by their lead date; with the
   // Closed Deals filter on, won deals are dated by their Close Date instead (same as the tile).
-  function filteredLeads(skip) {
+  // Returning contact = not from an ad and first touched us before the selected start date. Not counted as
+  // a lead; the lead list can still show them.
+  const isReturning = (l) => !isPaid(l) && !!state.range.start && !!l.firstDate && l.firstDate < state.range.start;
+  function filteredLeads(skip, returning) {
     const f = state.filters;
     return state.leads.filter((l) => {
       const kind = skip === 'kind' ? null : f.kind;
       if (kind === 'won') { if (!isWon(l) || !inRange(paidDate(l))) return false; }
-      else if (!inRange(l.date)) return false;
+      else if (!inRange(l.date) || isReturning(l) !== !!returning) return false;
       if (kind === 'qualified' && !isQualified(l)) return false;
       for (const k of Object.keys(FIELD_OF)) {
         if (k === skip || !f[k]) continue;
@@ -171,7 +174,19 @@
       '<button class="filter-clear-all" data-clear="all">Clear all</button>' : '';
   }
 
+  // A lead whose latest touch isn't an ad, but whose first touch was one inside the selected dates, is
+  // shown and counted under that first ad.
+  function applyFirstAd() {
+    state.leads.forEach((l) => {
+      if (l.latestAd === undefined) l.latestAd = l.utmContent;
+      l.utmContent = l.latestAd;
+      const inPeriod = !state.range.start || !l.firstDate || l.firstDate >= state.range.start;
+      if (!isPaid(l) && inPeriod && l.firstAd && isPaid({ ...l, utmContent: l.firstAd })) l.utmContent = l.firstAd;
+    });
+  }
+
   function renderAll() {
+    applyFirstAd();
     const f = state.filters;
     // The tiles reflect every filter except Qualified/Closed (those pick which tile is selected).
     const leads = filteredLeads('kind');
@@ -247,10 +262,20 @@
     const searched = term ? filtered.filter((l) => [l.name, l.firmName, l.state, l.source, l.utmContent, l.stage, l.status].join(' ').toLowerCase().includes(term)) : filtered;
     const unpaid = [[searched.filter(isPaid).length, 'from ads']].concat(UNPAID_ADS.map((k) => [searched.filter((l) => unpaidKind(l) === k).length, k])).concat([[searched.filter((l) => !isPaid(l) && !unpaidKind(l)).length, 'others']]).filter(([n]) => n).map(([n, k]) => n + ' ' + k);
     $('#lead-count').textContent = searched.length.toLocaleString() + ' lead' + (searched.length === 1 ? '' : 's') + (unpaid.length ? ' (' + unpaid.join(', ') + ')' : '') + (term ? ' (filtered from ' + filtered.length.toLocaleString() + ')' : '') + (anyFilter() ? ' · click a cell to filter by it' : ' · click an ad, stage, status, state or source to filter by it');
-    $('#leads-empty').hidden = searched.length > 0;
+    const matches = (l) => !term || [l.name, l.firmName, l.state, l.source, l.utmContent, l.stage, l.status].join(' ').toLowerCase().includes(term);
+    const returning = won ? [] : filteredLeads(undefined, true).filter(matches).sort((a, b) => (a.date < b.date ? 1 : -1));
+    if (returning.length) {
+      const toggle = document.createElement('button');
+      toggle.className = 'cell-filter';
+      toggle.textContent = returning.length + ' returning contact' + (returning.length === 1 ? '' : 's') + (state.showReturning ? ' shown, not counted · hide' : ' hidden · show');
+      toggle.onclick = () => { state.showReturning = !state.showReturning; renderLeadDetail(); };
+      $('#lead-count').append(' · ', toggle);
+    }
+    const listed = state.showReturning ? searched.concat(returning) : searched;
+    $('#leads-empty').hidden = listed.length > 0;
     // Clickable cells filter the whole page by that value (clicking it again clears the filter).
     const cell = (key, v) => v ? '<button class="cell-filter' + (state.filters[key] === v ? ' is-on' : '') + '" data-filter-' + key + '="' + escapeHtml(v) + '">' + escapeHtml(v) + '</button>' : '';
-    $('#lead-detail-body').innerHTML = searched.slice(0, 500).map((l) =>
+    $('#lead-detail-body').innerHTML = listed.slice(0, 500).map((l) =>
       '<tr><td>' + escapeHtml(mdy(dateOf(l))) + (!won && l.firstDate ? '<span class="date-from" title="First attribution">from ' + escapeHtml(mdy(l.firstDate)) + '</span>' : '') + '</td>' +
       '<td>' + escapeHtml(l.name) + '</td>' +
       '<td>' + escapeHtml(l.firmName) + '</td>' +
@@ -283,7 +308,7 @@
     }
     state.openAd = adName;
     state.openPost = playing;
-    const leads = state.leads.filter((l) => inRange(l.date) && l.utmContent === adName).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const leads = state.leads.filter((l) => inRange(l.date) && l.utmContent === adName && !isReturning(l)).sort((a, b) => (a.date < b.date ? 1 : -1));
     const spend = state.adSpendByAdNameDaily.filter((r) => inRange(r.date) && r.adName === adName).reduce((s, r) => s + r.spend, 0);
     $('#video-panel-title').textContent = adName;
     $('#video-panel-sub').textContent = (post ? post.platform + ' ad' : 'No preview link') + ' · ' + rangeTitle().replace(/^B2B \((.*)\) Report:?\s*/, '$1 ');

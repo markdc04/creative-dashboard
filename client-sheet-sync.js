@@ -345,7 +345,9 @@ function b2bSheets(data) {
   const leads = data.leads || [];
   const inK = (d, k) => k === 'all' || (d || '').slice(0, 7) === k;
   const metrics = (k) => {
-    const ls = leads.filter((l) => inK(l.date, k));
+    // Returning contacts (not from an ad, first touch before the month) aren't counted — same rule as b2b-public/app.js
+    const adTouch = (l) => (!isPaid(l) && l.firstAd && (k === 'all' || !l.firstDate || l.firstDate >= k + '-01') && isPaid({ ...l, utmContent: l.firstAd }) ? { ...l, utmContent: l.firstAd } : l); // first-touch ad, as in b2b-public/app.js
+    const ls = leads.map(adTouch).filter((l) => inK(l.date, k) && !(k !== 'all' && !isPaid(l) && l.firstDate && l.firstDate < k + '-01'));
     const spend = (data.adSpendDaily || []).filter((r) => inK(r.date, k)).reduce((a, r) => a + r.spend, 0);
     const qualified = ls.filter(isQualified).length;
     const won = leads.filter((l) => isWon(l) && inK(l.closeDate || l.date, k));

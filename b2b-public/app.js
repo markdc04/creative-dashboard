@@ -264,13 +264,10 @@
     $('#lead-count').textContent = searched.length.toLocaleString() + ' lead' + (searched.length === 1 ? '' : 's') + (unpaid.length ? ' (' + unpaid.join(', ') + ')' : '') + (term ? ' (filtered from ' + filtered.length.toLocaleString() + ')' : '') + (anyFilter() ? ' · click a cell to filter by it' : ' · click an ad, stage, status, state or source to filter by it');
     const matches = (l) => !term || [l.name, l.firmName, l.state, l.source, l.utmContent, l.stage, l.status].join(' ').toLowerCase().includes(term);
     const returning = won ? [] : filteredLeads(undefined, true).filter(matches).sort((a, b) => (a.date < b.date ? 1 : -1));
-    if (returning.length) {
-      const toggle = document.createElement('button');
-      toggle.className = 'cell-filter';
-      toggle.textContent = returning.length + ' returning contact' + (returning.length === 1 ? '' : 's') + (state.showReturning ? ' shown, not counted · hide' : ' hidden · show');
-      toggle.onclick = () => { state.showReturning = !state.showReturning; renderLeadDetail(); };
-      $('#lead-count').append(' · ', toggle);
-    }
+    $('#returning-switch').hidden = !returning.length;
+    $('#returning-toggle').checked = !!state.showReturning;
+    $('#returning-toggle').onchange = (e) => { state.showReturning = e.target.checked; renderLeadDetail(); };
+    $('#returning-label').textContent = 'Show ' + returning.length + ' returning contact' + (returning.length === 1 ? '' : 's') + ' (not counted)';
     const listed = state.showReturning ? searched.concat(returning) : searched;
     $('#leads-empty').hidden = listed.length > 0;
     // Clickable cells filter the whole page by that value (clicking it again clears the filter).

@@ -675,17 +675,38 @@
   }
   // One breakdown for the Ad Spent tile and the Day by day table. Walker rows are
   // that day's campaign spend × leads sent ÷ the campaign's own leads. W2 WA is
-  // Sasooness's campaign, so the whole day is included.
+  // Sasooness's campaign, so the whole day is included, except a day two invoices
+  // share: that day's W2 spend is split by how many of the day's leads each invoice
+  // holds (the same split as spendFor).
   function adSpendBreakdown(leads) {
     const walker = partnerDeduction(leads);
-    const own = state.filters.program === 'ppl' ? waOwnDays(state.range.start, state.range.end) : { days: [], total: 0 };
+    const ppl = state.filters.program === 'ppl';
+    const inv = ppl ? selectedInvoice() : null;
+    const counts = inv ? invoiceLeadsByDate() : null;
+    const shareOf = (date) => {
+      if (!inv) return 1;
+      const row = counts.get(date);
+      if (!row || !row.total) return 0;
+      return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
+    };
+    const ownDays = ppl ? waOwnDays(state.range.start, state.range.end).days : [];
+    const ownRows = [];
+    for (const d of ownDays) {
+      const share = shareOf(d.date);
+      if (inv && !(share > 0)) continue;
+      const bucket = counts ? counts.get(d.date) : null;
+      const b = inv && bucket ? bucket.total : d.leads;
+      const c = inv && bucket ? (bucket.byInv.get(inv.invoiceNumber) || 0) : d.leads;
+      ownRows.push({
+        date: d.date, campaign: d.name || 'W2 WA', spend: d.spend,
+        walkerLeads: b, n: c, cpl: b > 0 ? d.spend / b : 0, deduct: d.spend * share,
+      });
+    }
     const rows = [
       ...walker.days.map((d) => ({ ...d, campaign: d.name || d.campaignId || 'Walker' })),
-      ...own.days.map((d) => ({
-        date: d.date, campaign: d.name || 'W2 WA', spend: d.spend,
-        walkerLeads: d.leads, n: d.leads, cpl: d.leads > 0 ? d.spend / d.leads : 0, deduct: d.spend,
-      })),
+      ...ownRows,
     ].sort((a, b) => b.date.localeCompare(a.date) || String(a.campaign).localeCompare(String(b.campaign)));
+    const ownTotal = ownRows.reduce((a, d) => a + d.deduct, 0);
     const byCampaign = new Map();
     for (const row of rows) {
       const cur = byCampaign.get(row.campaign) || { campaign: row.campaign, spend: 0, sent: 0, deduct: 0 };
@@ -695,7 +716,7 @@
     return {
       rows,
       campaigns: [...byCampaign.values()].sort((a, b) => b.deduct - a.deduct),
-      total: walker.total + own.total,
+      total: walker.total + ownTotal,
     };
   }
 

@@ -63,13 +63,13 @@ function parseLeads(csv) {
   return leads;
 }
 
-// GHL Contact ID -> earliest date on the first-attribution tab.
+// GHL Contact ID -> earliest date and its ad name on the first-attribution tab.
 function parseFirstDates(csv) {
   const first = new Map();
   for (const r of parseCSV(csv)) {
     const id = (r['GHL Contact ID'] || '').trim();
     const date = leadDate(r['Date']);
-    if (id && date && (!first.has(id) || date < first.get(id))) first.set(id, date);
+    if (id && date && (!first.has(id) || date < first.get(id).date)) first.set(id, { date, ad: (r['UTM Content'] || '').trim() });
   }
   return first;
 }
@@ -95,7 +95,7 @@ async function pollAll() {
     // ID is only used for this match and isn't sent to the page.
     const leads = parseLeads(pipelineCsv).map(({ id, ...l }) => {
       const first = firstDates.get(id);
-      return { ...l, firstDate: first && first < l.date ? first : null };
+      return { ...l, firstDate: first && first.date < l.date ? first.date : null, firstAd: (first && first.ad) || '' };
     });
     // A broken export (sharing turned off, formula error) comes back tiny or as HTML — keep the
     // last good data rather than blanking the page.

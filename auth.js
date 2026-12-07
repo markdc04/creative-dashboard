@@ -23,9 +23,12 @@ const USERS = {
   // Client logins — each scoped to exactly one dashboard. "leaderboard" is a virtual scope: the
   // creative team's shared login, treated the same as a client account but pointed at the
   // leaderboard (its own already-internal-safe page) instead of a client-public view.
+  // `extra` is an optional list of additional pages (and their APIs) past the scope's home.
+  // server.js is deny-by-default for the creative and leaderboard scopes, so a page is
+  // reachable only when it is named here.
   'creatives@loudrmedia.com': { name: 'Creative Team', role: 'client', scope: 'leaderboard', hash: '37d6ca2ee27b7e4a2105f7eebdeb1ae6$000a6c8e9eb3c082f3a3b6461282dfa4bd1bbdfc99bf12ab692c630b50083c04' },
-  // Leaderboard + Creative Dashboard only, none of the three client financial dashboards.
-  'lucia@loudrmedia.com': { name: 'Lucia', role: 'client', scope: 'creative', hash: '30e238323e31e897a8993c87887d6369$9850fed33b390f375c3d40782b56fa376820a2888278aca6ff7cdb25c0e88699' },
+  // Leaderboard + Creative Dashboard, plus the B2B dashboard. No other client dashboard.
+  'lucia@loudrmedia.com': { name: 'Lucia', role: 'client', scope: 'creative', extra: ['b2b'], hash: '30e238323e31e897a8993c87887d6369$9850fed33b390f375c3d40782b56fa376820a2888278aca6ff7cdb25c0e88699' },
   'sasooness@loudrmedia.com': { name: 'Sasooness', role: 'client', scope: 'sasooness', hash: 'ee940c626b8990a04239f13734c61651$039b9f1d5733b123d0653b66a0752a63dbfa0cb77be21cf1d0b4f0f07cfede3a' },
   'km@loudrmedia.com': { name: 'KM Law', role: 'client', scope: 'km', hash: '1a38deddffac52aa1c302dd5349ed235$99c97d54f375428d57af3c77a2f27bfcc4ba1d130e5de2465eb75e74ecc234f4' },
   'bryan@loudrmedia.com': { name: 'Bryan Rodriguez', role: 'client', scope: 'bryan', hash: '3e545fd7e677ed179c4e550a80422354$646f64e3f0467a4525356aec6c1f0b0b034e4d589674adba366d6cbe82bf0283' },
@@ -53,13 +56,27 @@ function verifyLogin(username, password) {
   const [salt, hash] = (user ? user.hash : '00$' + '0'.repeat(64)).split('$');
   const attempt = crypto.scryptSync(String(password || ''), salt, 32);
   const ok = crypto.timingSafeEqual(attempt, Buffer.from(hash, 'hex'));
-  return user && ok ? { name: user.name, role: user.role || 'admin', scope: user.scope || null, username: normalizeUsername(username) } : null;
+  return user && ok ? { name: user.name, role: user.role || 'admin', scope: user.scope || null, username: normalizeUsername(username), extra: extraPages(user) } : null;
+}
+
+// Pages granted on top of a scope. The user record wins over a session minted before the
+// grant changed, so an existing login picks the new list up without a new password.
+function extraPages(user) {
+  if (!user) return [];
+  let record = user.username ? USERS[normalizeUsername(user.username)] : null;
+  // A session minted before usernames were stored still carries the display name.
+  if (!record && user.name && user.scope) {
+    record = Object.values(USERS).find((u) => u && u.name === user.name && u.scope === user.scope && (u.role || 'admin') === (user.role || 'admin')) || null;
+  }
+  const raw = record && Object.prototype.hasOwnProperty.call(record, 'extra') ? record.extra : user.extra;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p) => typeof p === 'string' && /^[a-z][a-z0-9-]*$/.test(p));
 }
 
 function sign(payload) { return crypto.createHmac('sha256', SECRET).update(payload).digest('hex'); }
 
 function makeSession(user) {
-  const payload = Buffer.from(JSON.stringify({ n: user.name, r: user.role, s: user.scope, u: user.username || null, e: Date.now() + SESSION_MS })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ n: user.name, r: user.role, s: user.scope, u: user.username || null, x: extraPages(user), e: Date.now() + SESSION_MS })).toString('base64url');
   return payload + '.' + sign(payload);
 }
 
@@ -71,8 +88,8 @@ function readSession(cookieHeader) {
   const expected = sign(payload);
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
   try {
-    const { n, r, s, u, e } = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    return e > Date.now() ? { name: n, role: r || 'admin', scope: s || null, username: u || null } : null;
+    const { n, r, s, u, x, e } = JSON.parse(Buffer.from(payload, 'base64url').toString());
+    return e > Date.now() ? { name: n, role: r || 'admin', scope: s || null, username: u || null, extra: Array.isArray(x) ? x : [] } : null;
   } catch (err) { return null; }
 }
 
@@ -97,4 +114,4 @@ function clearFailures(ip) { failures.delete(ip); }
 const OVERVIEW_USERS = (process.env.OVERVIEW_USERS || 'jaypro,jaypro@loudrmedia.com,mark,mark@loudrmedia.com').split(',').map(normalizeUsername).filter(Boolean);
 function canSeeOverview(session) { return !!(session && session.username && OVERVIEW_USERS.includes(session.username)); }
 
-module.exports = { canSeeOverview, verifyLogin, makeSession, readSession, isLocked, noteFailure, clearFailures, SESSION_MS };
+module.exports = { canSeeOverview, extraPages, verifyLogin, makeSession, readSession, isLocked, noteFailure, clearFailures, SESSION_MS };

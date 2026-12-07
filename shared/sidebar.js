@@ -54,8 +54,8 @@
   // lock. A client login normally only ever owns one page (the leaderboard, for the shared
   // creative-team login, or their own dashboard for the others) so it gets no sidebar at all,
   // same as the other client-facing pages — there's nothing for it to navigate between. The
-  // "creative" scope is the exception: it owns two pages (Leaderboard + Creative Dashboard), so
-  // it keeps a sidebar, just trimmed down to only those two.
+  // "creative" scope is the exception: it owns the Leaderboard and the Creative Dashboard, so
+  // it keeps a sidebar trimmed to those two, plus any page named in me.extra (Lucia: B2B).
   fetch('/api/me', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((me) => {
     if (!me) return;
     if (me.role === 'client' && me.scope !== 'creative') {
@@ -64,7 +64,12 @@
       return;
     }
     if (me.role === 'client' && me.scope === 'creative') {
-      ['sasooness', 'km', 'bryan', 'ruy', 'walker', 'walker-data', 'b2b'].forEach((s) => { const el = nav.querySelector('.side-item[href="/' + s + '/"]'); if (el) el.remove(); });
+      const extra = new Set(me.extra || []);
+      ['sasooness', 'km', 'bryan', 'ruy', 'walker', 'walker-data', 'b2b'].forEach((s) => {
+        if (extra.has(s)) return;
+        const el = nav.querySelector('.side-item[href="/' + s + '/"]');
+        if (el) el.remove();
+      });
     }
     // All Clients Overview: only for the allow-listed account(s) — the server says which.
     if (me.overview && !nav.querySelector('.side-item[href="/overview/"]')) {

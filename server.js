@@ -516,7 +516,7 @@ const server = http.createServer((req, res) => {
   // Every route needs a login now (the leaderboard used to be the public front door; it isn't
   // anymore), except the login page itself and the handful of static assets the login page
   // renders with. Once logged in, a role further limits which paths it may reach at all.
-  const isApiPath = url.pathname.startsWith('/api/') || /^\/[a-z]+-api\/data$/.test(url.pathname);
+  const isApiPath = url.pathname.startsWith('/api/') || url.pathname.includes('-api/');
   if (!session && !PUBLIC_ASSETS.has(url.pathname)) {
     if (isApiPath) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -529,22 +529,40 @@ const server = http.createServer((req, res) => {
   }
 
   function roleHome(s) { return s.role === 'client' ? scopeHome(s.scope) : '/'; }
+  // A grant name covers that dashboard's pages and its API. Walker and Data Analysis share
+  // /walker-api, so either grant opens those endpoints; the HTML stays on its own path.
+  // /clients is the old bookmark for the Creative Dashboard.
+  function grantCovers(pathname, page) {
+    if (page === 'walker') return pathname === '/walker' || pathname.startsWith('/walker/') || pathname.startsWith('/walker-api/');
+    if (page === 'walker-data') return pathname === '/walker-data' || pathname.startsWith('/walker-data/') || pathname.startsWith('/walker-api/');
+    if (page === 'overview') return pathname === '/overview' || pathname.startsWith('/overview/') || pathname.startsWith('/overview-api/');
+    if (page === 'dashboard') return pathname === '/dashboard' || pathname.startsWith('/dashboard/') || pathname === '/clients' || pathname.startsWith('/clients/');
+    const base = '/' + page;
+    return pathname === base || pathname.startsWith(base + '/') || pathname.startsWith(base + '-api/');
+  }
+  // Leaderboard files (style.css, app.js, the logo) live at the site root, next to the /api
+  // feeds that page uses. One path segment that isn't a dashboard name is a root asset.
+  // Everything else is denied unless a grant names it.
+  const ROOT_RESERVED = new Set(['dashboard', 'sasooness', 'km', 'bryan', 'ruy', 'walker', 'walker-data', 'b2b', 'overview', 'clients', 'login', 'logout', 'api']);
+  function leaderboardRoot(pathname) {
+    if (pathname === '/' || pathname === '/leaderboard' || pathname === '/leaderboard/') return true;
+    if (LEADERBOARD_API.has(pathname) || pathname === '/api/me') return true;
+    const seg = /^\/([^/]+)$/.exec(pathname);
+    if (!seg || seg[1].includes('-api') || ROOT_RESERVED.has(seg[1])) return false;
+    return true;
+  }
   function pathAllowed(s, pathname) {
     if (s.role === 'admin') return true;
     if (pathname.startsWith('/shared/') || PUBLIC_ASSETS.has(pathname)) return true;
-    if (s.role === 'client') {
-      // The leaderboard scope's page (and its own static assets — style.css, app.js, the logo,
-      // the favicon) all live at the site root rather than under their own path, so it's allowed
-      // everything except the other dashboards' paths, rather than an exact-path allowlist.
-      if (s.scope === 'leaderboard' || s.scope === 'creative') {
-        // "creative" also gets /dashboard (the internal Creative Dashboard) on top of the
-        // leaderboard; "leaderboard" alone (the shared creatives@ login) doesn't.
-        const others = s.scope === 'creative' ? ['/sasooness', '/km', '/bryan', '/ruy'] : ['/dashboard', '/sasooness', '/km', '/bryan', '/ruy'];
-        return !others.some((p) => pathname === p || pathname.startsWith(p + '/') || pathname === p + '-api/data');
-      }
-      return pathname === '/' + s.scope || pathname.startsWith('/' + s.scope + '/') || pathname === '/' + s.scope + '-api/data';
+    if (s.role !== 'client') return false;
+    // Deny by default. "creative" gets the leaderboard, the Creative Dashboard, and any
+    // pages named on the user (Lucia: b2b). "leaderboard" (creatives@) gets the root only.
+    if (s.scope === 'leaderboard' || s.scope === 'creative') {
+      if (leaderboardRoot(pathname)) return true;
+      const pages = s.scope === 'creative' ? ['dashboard', ...auth.extraPages(s)] : auth.extraPages(s);
+      return pages.some((page) => grantCovers(pathname, page));
     }
-    return false;
+    return pathname === '/' + s.scope || pathname.startsWith('/' + s.scope + '/') || pathname === '/' + s.scope + '-api/data';
   }
   if (session && !pathAllowed(session, url.pathname)) {
     if (isApiPath) {
@@ -559,7 +577,7 @@ const server = http.createServer((req, res) => {
 
   if (url.pathname === '/api/me') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ ...session, overview: auth.canSeeOverview(session) }));
+    res.end(JSON.stringify({ ...session, extra: auth.extraPages(session), overview: auth.canSeeOverview(session) }));
     return;
   }
 

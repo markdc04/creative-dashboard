@@ -128,7 +128,9 @@
   // are left out of CPL and Cost / Qualified Lead.
   const UNPAID_ADS = ['referral', 'organic'];
   const unpaidKind = (l) => UNPAID_ADS.find((k) => k === (l.utmContent || '').trim().toLowerCase()) || null;
-  const isPaid = (l) => !unpaidKind(l);
+  // From an ad = has an ad name that isn't referral/organic/direct. Everything else is not an ad result.
+  const isPaid = (l) => !unpaidKind(l) && !/^(direct( traffic)?)?$/i.test((l.utmContent || '').trim()) && !isOnboarding(l);
+  const isOnboarding = (l) => /^loudr client onboarding$/i.test((l.source || '').trim()); // existing client, not an ad result
   const isWonStage = (l) => /^won\b/i.test(l.stage || '');
   const paymentOf = (l) => PAYMENTS_RECEIVED[(l.name || '').trim().toLowerCase()] || (l.paymentDate ? { amount: 0, date: l.paymentDate } : null);
   const isWon = (l) => isWonStage(l) && !!paymentOf(l); // closed = won in GHL AND payment received
@@ -176,6 +178,7 @@
     const spendRows = state.adSpendByAdNameDaily.filter((r) => inRange(r.date) && (!f.ad || r.adName === f.ad));
     const totalSpend = f.ad ? spendRows.reduce((s, r) => s + r.spend, 0) : state.adSpendDaily.filter((d) => inRange(d.date)).reduce((s, d) => s + d.spend, 0);
     const paidLeads = leads.filter(isPaid).length;
+    const fromAdsText = (n) => n.toLocaleString() + ' lead' + (n === 1 ? '' : 's') + ' from ads';
     const cpl = paidLeads ? totalSpend / paidLeads : 0;
     const qualified = leads.filter(isQualified).length;
     const paidQualified = leads.filter((l) => isQualified(l) && isPaid(l)).length;
@@ -192,13 +195,13 @@
     $('#report-title').textContent = rangeTitle();
     renderFilterBar();
     $('#b2b-kpis').innerHTML = [
-      ['Leads', fmtInt(leads.length), '', ''],
+      ['Leads', fmtInt(leads.length), fromAdsText(paidLeads) + ', ' + (leads.length - paidLeads).toLocaleString() + ' referral/organic/direct', ''],
       ['Ad Spent', fmtMoney(totalSpend), f.ad ? 'this ad only' : ''],
-      ['CPL', paidLeads ? fmtMoney(cpl) : '—', 'excl. referral & organic'],
+      ['CPL', paidLeads ? fmtMoney(cpl) : '—', 'ad spent ÷ leads from ads'],
     ].map(tile).join('');
     $('#b2b-kpis-2').innerHTML = [
-      ['Qualified Leads', fmtInt(qualified), 'leads with Status “Qualified”', 'qualified'],
-      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : '—', 'ad spent ÷ qualified leads (excl. referral & organic)', 'qualified'],
+      ['Qualified Leads', fmtInt(qualified), fromAdsText(paidQualified), 'qualified'],
+      ['Cost / Qualified Lead', paidQualified ? fmtMoney(totalSpend / paidQualified) : '—', 'ad spent ÷ qualified leads (' + fromAdsText(paidQualified) + ')', 'qualified'],
       ['Closed Deals', fmtInt(won.length), [won.length ? won.map((l) => (l.firmName || l.name) + ' · paid ' + shortMd(paidDate(l))).join(', ') : 'counted once payment hits the bank', awaitingText].filter(Boolean).join(' · '), 'won'],
       ['Revenue', fmtMoney(revenue), 'payments received for closed deals', 'won'],
     ].map(tile).join('');
@@ -242,7 +245,7 @@
     const filtered = filteredLeads().sort((a, b) => (dateOf(a) < dateOf(b) ? 1 : -1));
     const term = ($('#lead-search').value || '').trim().toLowerCase();
     const searched = term ? filtered.filter((l) => [l.name, l.firmName, l.state, l.source, l.utmContent, l.stage, l.status].join(' ').toLowerCase().includes(term)) : filtered;
-    const unpaid = UNPAID_ADS.map((k) => [searched.filter((l) => unpaidKind(l) === k).length, k]).filter(([n]) => n).map(([n, k]) => n + ' ' + k);
+    const unpaid = [[searched.filter(isPaid).length, 'from ads']].concat(UNPAID_ADS.map((k) => [searched.filter((l) => unpaidKind(l) === k).length, k])).concat([[searched.filter((l) => !isPaid(l) && !unpaidKind(l)).length, 'others']]).filter(([n]) => n).map(([n, k]) => n + ' ' + k);
     $('#lead-count').textContent = searched.length.toLocaleString() + ' lead' + (searched.length === 1 ? '' : 's') + (unpaid.length ? ' (' + unpaid.join(', ') + ')' : '') + (term ? ' (filtered from ' + filtered.length.toLocaleString() + ')' : '') + (anyFilter() ? ' · click a cell to filter by it' : ' · click an ad, stage, status, state or source to filter by it');
     $('#leads-empty').hidden = searched.length > 0;
     // Clickable cells filter the whole page by that value (clicking it again clears the filter).

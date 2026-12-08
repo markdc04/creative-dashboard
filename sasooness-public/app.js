@@ -349,7 +349,8 @@
       byDate.set(r.date, cur);
     }
     for (const l of state.leads) {
-      if (l.channel !== 'OG WA' || !l.createdDate || (from && l.createdDate < from) || (to && l.createdDate > to)) continue;
+      if (l.channel !== 'OG WA' || ClientMath.isWagencySource(l)) continue;
+      if (!l.createdDate || (from && l.createdDate < from) || (to && l.createdDate > to)) continue;
       const cur = byDate.get(l.createdDate) || { date: l.createdDate, name: l.campaign || 'OG WA', spend: 0, leads: 0 };
       cur.leads++;
       byDate.set(l.createdDate, cur);
@@ -366,7 +367,7 @@
   const NO_CAMPAIGN = '@none';
 
   const state = {
-    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] },
+    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] }, wagencyDaily: [],
     search: '',
     range: { key: 'all', start: null, end: null },
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
@@ -506,6 +507,7 @@
       state.campaignSpend = d.campaignSpend || [];
       state.schedule = (d.settings && d.settings.schedule) || [];
       state.walker = d.walker || state.walker;
+      state.wagencyDaily = d.wagencyDaily || [];
       setLive(true);
     } catch (err) {
       setLive(false);
@@ -690,22 +692,35 @@
       return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
     };
     const ownDays = ppl ? waOwnDays(state.range.start, state.range.end).days : [];
+    const invLeadSet = inv ? new Set(inv.leads) : null;
+    const w2Sent = (date) => {
+      if (!invLeadSet) return null;
+      let n = 0;
+      for (const l of state.leads) {
+        if (!invLeadSet.has(l) || l.channel !== 'OG WA' || ClientMath.isWagencySource(l)) continue;
+        if (l.createdDate === date) n++;
+      }
+      return n;
+    };
     const ownRows = [];
     for (const d of ownDays) {
       const share = shareOf(d.date);
       if (inv && !(share > 0)) continue;
-      const bucket = counts ? counts.get(d.date) : null;
-      const b = inv && bucket ? bucket.total : d.leads;
-      const c = inv && bucket ? (bucket.byInv.get(inv.invoiceNumber) || 0) : d.leads;
+      const sent = inv ? w2Sent(d.date) : d.leads;
       ownRows.push({
         date: d.date, campaign: d.name || 'W2 WA', spend: d.spend,
-        walkerLeads: b, n: c, cpl: b > 0 ? d.spend / b : 0, deduct: d.spend * share,
+        walkerLeads: d.leads, n: sent, cpl: d.leads > 0 ? d.spend / d.leads : 0, deduct: d.spend * share,
       });
     }
     // Before Dec 3 the Walker WA campaign stays A÷B×C. From that day the share rows
     // come out and the whole day's spend goes in, still split when two invoices share it.
+    // Lead columns are generated vs sent, not the invoice's whole lead list.
     const keptWalker = ppl ? ClientMath.dropWalkerWaFullDays(walker) : walker;
-    const fullWalker = ppl ? ClientMath.walkerWaFullSpend(state.walker, { from: state.range.start, to: state.range.end, shareOf }) : { days: [], total: 0 };
+    const wagencyByDate = new Map((state.wagencyDaily || []).map((d) => [d.date, d]));
+    const fullWalker = ppl ? ClientMath.walkerWaFullSpend(state.walker, {
+      from: state.range.start, to: state.range.end, shareOf,
+      counts: (date) => wagencyByDate.get(date) || { generated: 0, sent: 0 },
+    }) : { days: [], total: 0 };
     const rows = [
       ...keptWalker.days.map((d) => ({ ...d, campaign: d.name || d.campaignId || 'Walker' })),
       ...fullWalker.days,
@@ -1742,8 +1757,12 @@
     const cents = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const sub = $('#deduct-sub');
     if (sub) {
+      const full = parts.rows.filter((d) => d.full);
+      const generated = full.reduce((t, d) => t + (d.walkerLeads || 0), 0);
+      const sent = full.reduce((t, d) => t + (d.n || 0), 0);
+      const genNote = full.length ? ' · WAGENCY ' + generated.toLocaleString('en-US') + ' generated, ' + sent.toLocaleString('en-US') + ' sent to Sasooness' : '';
       sub.textContent = parts.campaigns.length
-        ? parts.campaigns.map((c) => c.campaign + ' ' + cents(c.deduct)).join(' · ') + ' · total ' + cents(parts.total)
+        ? parts.campaigns.map((c) => c.campaign + ' ' + cents(c.deduct)).join(' · ') + genNote + ' · total ' + cents(parts.total)
         : 'No ad spend in this range';
     }
     const chips = $('#deduct-campaign-chips');
@@ -1758,16 +1777,16 @@
     const shown = state.deductCampaign ? parts.rows.filter((d) => d.campaign === state.deductCampaign) : parts.rows;
     const rowHtml = (d) => '<tr><td>' + escapeHtml(d.date) + '</td><td class="name-cell">' + escapeHtml(d.campaign) + '</td>' +
       '<td class="td-num num">' + cents(d.spend) + '</td>' +
-      (d.full
-        ? '<td colspan="3">' + escapeHtml(ClientMath.WALKER_WA_FULL_NOTE) + '</td>'
-        : '<td class="td-num num">' + d.walkerLeads.toLocaleString('en-US') + '</td>' +
-          '<td class="td-num num">' + d.n + '</td>' +
-          '<td class="td-num num">' + (d.cpl ? cents(d.cpl) : dash) + '</td>') +
+      '<td class="td-num num">' + (d.walkerLeads || 0).toLocaleString('en-US') + '</td>' +
+      '<td class="td-num num">' + (d.n || 0).toLocaleString('en-US') + '</td>' +
+      '<td class="td-num num">' + (d.cpl ? cents(d.cpl) : dash) + '</td>' +
       '<td class="td-num num">' + (d.deduct ? cents(d.deduct) : dash) + '</td></tr>';
     const subtotal = (label, list) => {
-      const sent = list.reduce((t, d) => t + d.n, 0);
+      const generated = list.reduce((t, d) => t + (d.walkerLeads || 0), 0);
+      const sent = list.reduce((t, d) => t + (d.n || 0), 0);
       const deduct = list.reduce((t, d) => t + d.deduct, 0);
-      return '<tr class="row-total"><td colspan="2">' + escapeHtml(label) + '</td><td></td><td></td>' +
+      return '<tr class="row-total"><td colspan="2">' + escapeHtml(label) + '</td><td></td>' +
+        '<td class="td-num num">' + generated.toLocaleString('en-US') + '</td>' +
         '<td class="td-num num">' + sent.toLocaleString('en-US') + '</td><td></td><td class="td-num num">' + cents(deduct) + '</td></tr>';
     };
     let html = shown.map(rowHtml).join('');

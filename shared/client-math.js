@@ -67,6 +67,14 @@
   function isWalkerWaCampaign(campaignId, name) {
     return campaignId === WALKER_WA_CAMPAIGN_ID || name === WALKER_WA_CAMPAIGN_NAME;
   }
+  // A Sasoones (WA) row, or a lead built from one. Agency 11 is this campaign even when the
+  // UTM campaign cell is blank (Helen Vale). Lead Prosper rows are not this campaign.
+  function isWagencySource(row) {
+    if (!row) return false;
+    const source = String(row.contactSource || row['Contact Source'] || '');
+    const utm = String(row.utmCampaign || row['UTM Campaign'] || row.campaignId || '').trim();
+    return /agency\s*11/i.test(source) || utm === WALKER_WA_CAMPAIGN_ID;
+  }
   function isWalkerWaFullDay(row) {
     if (!row || !row.date || row.date < WALKER_WA_FULL_FROM) return false;
     return isWalkerWaCampaign(row.campaignId, row.name || row.campaign);
@@ -95,14 +103,21 @@
       cur.spend += r.spend || 0;
       byDate.set(r.date, cur);
     }
+    const countOf = o.counts || function () { return { generated: 0, sent: 0 }; };
     const days = [];
     for (const d of byDate.values()) {
       if (!(d.spend > 0)) continue;
       const share = shareOf(d.date);
       if (!(share > 0)) continue;
+      const count = countOf(d.date) || { generated: 0, sent: 0 };
+      const generated = count.generated || 0;
+      const sent = count.sent || 0;
+      // Spend stays the whole day (times an invoice's lead share). Cost per lead is that
+      // day's spend divided by leads the campaign generated, not A÷B×C.
       days.push({
         date: d.date, campaignId: d.campaignId, campaign: d.name, name: d.name,
-        spend: d.spend, walkerLeads: 0, n: 0, cpl: 0, deduct: d.spend * share, full: true,
+        spend: d.spend, walkerLeads: generated, n: sent,
+        cpl: generated > 0 ? d.spend / generated : 0, deduct: d.spend * share, full: true,
       });
     }
     days.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -157,6 +172,6 @@
   return {
     sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoiceFee, WA_OWN_FROM, AGENCY_INVOICE_FROM,
     WALKER_WA_CAMPAIGN_ID, WALKER_WA_CAMPAIGN_NAME, WALKER_WA_FULL_FROM, WALKER_WA_FULL_NOTE,
-    isWalkerWaCampaign, isWalkerWaFullDay, dropWalkerWaFullDays, walkerWaFullSpend,
+    isWalkerWaCampaign, isWagencySource, isWalkerWaFullDay, dropWalkerWaFullDays, walkerWaFullSpend,
   };
 });

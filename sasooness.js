@@ -5,6 +5,7 @@
 const https = require('https');
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, num, toISODate, phone10 } = require('./csv-utils');
+const math = require('./shared/client-math');
 const { metaDailyFor, metaCampaignDailyFor, metaAdCampaignsFor } = require('./meta-spend');
 
 // Intake workbook — one tab per lead source:
@@ -28,6 +29,13 @@ const WA_LEADS_DOC_ID = '1yu4UlX3wwe11NZvDO1RZ2S5vFMAcGHTOISRNVULq1l0';
 const WA_LEADS_GID = '403097557';
 const WA_LEADS_TAB = 'Sasoones (WA)';
 const WA_CUTOFF = '2026-12-02';
+// Same workbook. These tabs hold WAGENCY leads that were routed to Walker instead of
+// Sasooness (disqualified or otherwise not posted on Sasoones (WA)). They count as
+// generated, not as sent.
+const WAGENCY_EXTRA_GIDS = [
+  { name: 'Loudrnwcpa Campaign', gid: '1608741441' },
+  { name: 'Walker OS', gid: '0' },
+];
 
 // CRM-tracked leads with case management detail (Status/SubStatus/Case Type/Signed Up Date).
 const LEADS_B_DOC_ID = '1lQLiBZRZ93cgc1KVCFbgHT_EoCibGvjwOstkQ6runG8';
@@ -72,7 +80,7 @@ const SOURCE_CODES = { LS004: 'OG' };
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
   weekly: [], trackerRows: [],
-  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), updatedAt: null, lastError: null,
+  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], updatedAt: null, lastError: null,
 };
 
 // Signed is Status alone (column I on the Lead Tracker CRM sheet) — SubStatus (column J) holds
@@ -169,9 +177,12 @@ async function fetchWaLeadRows() {
 }
 // Contact Source on this tab is "Sasoones - ARA (Google) - WA", our own Google campaign,
 // which is the OG WA channel. A Lead Prosper source would stay Lead Prosper WA.
+// WAGENCY rows stay on that same channel so the invoice lead count does not move;
+// the campaign id and contact source ride along so they are not counted as W2.
 function waChannelOf(row) {
   return /lead prosper/i.test(row['Contact Source'] || '') ? 'Lead Prosper WA' : 'OG WA';
 }
+function isWagencyRow(row) { return math.isWagencySource(row); }
 // From WA_CUTOFF, the Sasoones (WA) tab replaces the two WA intake tabs. Earlier intake rows
 // stay. A new-tab row whose email or phone is already on one of those earlier rows is the
 // same person (Lisa Moss) and is not added again.
@@ -213,12 +224,71 @@ function applyWaLeadSource(intakeSets, waRows) {
       'Lead Status': row['Lead Status'] || '',
       'Reason for Rejection': '',
       'Opportunity ID (Lead Docket)': '',
+      'Contact Source': row['Contact Source'] || '',
+      'UTM Campaign': row['UTM Campaign'] || '',
     });
     if (email) seenEmail.add(email);
     if (phone) seenPhone.add(phone);
     added++;
   }
   return { applied: true, added, dropped };
+}
+
+// WAGENCY leads per day. `generated` is every matching row on Sasoones (WA) plus the
+// Loudrnwcpa Campaign and Walker OS tabs. `sent` is the Sasoones (WA) rows that the
+// intake dedupe keeps: a person already on a WA intake row before WA_CUTOFF (Joseph
+// Humiston, 2026-11-06) is not sent again. Disqualified is not a reason to drop a row.
+function wagencyDayCounts(waRows, extraRows, intakeSets) {
+  const seenEmail = new Set();
+  const seenPhone = new Set();
+  for (const set of intakeSets || []) {
+    if (set.channel !== 'Lead Prosper WA' && set.channel !== 'OG WA') continue;
+    for (const row of set.rows) {
+      const date = toISODate(row.Date || row['Date']);
+      if (date && date >= WA_CUTOFF) continue;
+      const email = normEmail(row.Email || row['Email']);
+      const phone = phone10(row.Phone || row['Phone']);
+      if (email) seenEmail.add(email);
+      if (phone) seenPhone.add(phone);
+    }
+  }
+  const byDate = new Map();
+  const seenPerson = new Set();
+  function add(date, field) {
+    const cur = byDate.get(date) || { date, generated: 0, sent: 0 };
+    cur[field]++;
+    byDate.set(date, cur);
+  }
+  function consider(row, canSend) {
+    if (!isWagencyRow(row)) return;
+    const date = toISODate(row.Date || row['Date'] || row._date);
+    if (!date) return;
+    const email = normEmail(row.Email || row['Email']);
+    const phone = phone10(row.Phone || row['Phone']);
+    const key = date + '|' + (email || '') + '|' + (phone || '');
+    if (seenPerson.has(key)) return;
+    seenPerson.add(key);
+    add(date, 'generated');
+    if (!canSend) return;
+    const dup = (email && seenEmail.has(email)) || (phone && seenPhone.has(phone));
+    if (!dup) add(date, 'sent');
+  }
+  for (const row of waRows || []) consider(row, true);
+  for (const row of extraRows || []) consider(row, false);
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+async function fetchWagencyExtraRows() {
+  const lists = await Promise.all(WAGENCY_EXTRA_GIDS.map(async (tab) => {
+    try {
+      const text = await fetchText(csvUrl(tab.gid, WA_LEADS_DOC_ID));
+      if (!text || text.trimStart().startsWith('<')) return [];
+      return parseCSV(text);
+    } catch (err) {
+      console.warn(`[${new Date().toISOString()}] ${tab.name} read failed (${err.message}) — WAGENCY generated count omits that tab`);
+      return [];
+    }
+  }));
+  return lists.flat();
 }
 
 // The same person often turns up under two emails (a work and a personal one) with one phone
@@ -270,6 +340,11 @@ function mergeLeads(intakeSets, rowsB) {
     if (!keep.marketingSource) keep.marketingSource = other.marketingSource;
     if (!keep.state) keep.state = other.state;
     if (!keep.caseLocation) keep.caseLocation = other.caseLocation;
+    // The Sasoones (WA) tab's campaign survives when the CRM row is the one kept,
+    // so a WAGENCY lead is not later counted as W2.
+    if (!keep.contactSource) keep.contactSource = other.contactSource;
+    if (!keep.utmCampaign) keep.utmCampaign = other.utmCampaign;
+    if (!keep.tabDate) keep.tabDate = other.tabDate;
     for (const e of keep.emails) byEmail.set(e, keep);
     const kp = phone10(keep.phone); if (kp) byPhone.set(kp, keep);
     if (phone) byPhone.set(phone, keep);
@@ -324,6 +399,9 @@ function mergeLeads(intakeSets, rowsB) {
         opportunityId: r['Opportunity ID (Lead Docket)'] || '',
         channel,
         source: 'intake',
+        contactSource: r['Contact Source'] || '',
+        utmCampaign: String(r['UTM Campaign'] || '').trim(),
+        tabDate: toISODate(r['Date']),
       });
     }
   }
@@ -600,7 +678,8 @@ async function pollAll() {
     ]);
     const intakeSets = INTAKE_TABS.map((t, i) => ({ channel: t.channel, rows: parseCSV(intakeCsvs[i]) }));
     try {
-      const waRows = await fetchWaLeadRows();
+      const [waRows, extraRows] = await Promise.all([fetchWaLeadRows(), fetchWagencyExtraRows()]);
+      cache.wagencyDaily = wagencyDayCounts(waRows, extraRows, intakeSets);
       const applied = applyWaLeadSource(intakeSets, waRows);
       if (!applied.applied) console.warn(`[${new Date().toISOString()}] Sasoones (WA) has no rows on/after ${WA_CUTOFF} — keeping the intake tabs for those days`);
     } catch (err) {
@@ -741,7 +820,7 @@ function getData() {
   };
   return {
     leads, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
-    campaignSpend, walker, settings: { schedule: cache.schedule }, updatedAt: cache.updatedAt, lastError: cache.lastError,
+    campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule }, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 
@@ -751,4 +830,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, WA_CUTOFF, WA_LEADS_TAB };
+module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, WA_CUTOFF, WA_LEADS_TAB };

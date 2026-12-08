@@ -122,6 +122,8 @@
   const PAYMENTS_RECEIVED = {
     'ruy mireles': { amount: 25000, date: '2026-11-03' },     // $25,000 pack, cash on Client Profitability (Nov)
     'bryan rodriguez': { amount: 30000, date: '2026-11-07' }, // $30,000 pack paid 11/07 (#00000006)
+    'carmen s': { amount: 20000, date: '2026-12-07' },        // $20,000, paid per Mark; also listed as Carmen Sudduth
+    'carmen sudduth': { amount: 20000, date: '2026-12-07' },
   };
   const isQualified = (l) => /^qualified$/i.test(l.status || '');
   // Referral and Organic leads didn't come from ad spend: they count as Leads and Qualified Leads, but
@@ -220,8 +222,24 @@
       ['Closed Deals', fmtInt(won.length), [won.length ? won.map((l) => (l.firmName || l.name) + ' · paid ' + shortMd(paidDate(l))).join(', ') : 'counted once payment hits the bank', awaitingText].filter(Boolean).join(' · '), 'won'],
       ['Revenue', fmtMoney(revenue), 'payments received for closed deals', 'won'],
     ].map(tile).join('');
+    renderWon();
     renderAds(filteredLeads('ad'));
     renderLeadDetail();
+  }
+
+  // Every deal in the Won stage for the selected dates: paid ones by payment date, the rest by close date.
+  function renderWon() {
+    const dateOf = (l) => paidDate(l) || l.closeDate || l.date;
+    const rows = state.leads.filter((l) => isWonStage(l) && inRange(dateOf(l)) &&
+      Object.keys(FIELD_OF).every((k) => !state.filters[k] || (l[FIELD_OF[k]] || '') === state.filters[k]) &&
+      (state.filters.kind !== 'qualified' || isQualified(l))).sort((a, b) => (dateOf(a) < dateOf(b) ? 1 : -1));
+    $('#won-sub').textContent = rows.length ? rows.length + ' deal' + (rows.length === 1 ? '' : 's') : '';
+    $('#b2b-won').innerHTML = !rows.length ? '<p class="empty-msg">No won deals in this range.</p>' :
+      '<table><thead><tr><th>Close Date</th><th>Name</th><th>Firm</th><th>Source / Ad</th><th class="th-num">Amount</th><th>Payment</th></tr></thead><tbody>' +
+      rows.map((l) => '<tr><td>' + escapeHtml(mdy(dateOf(l))) + '</td><td>' + escapeHtml(l.name) + '</td><td>' + escapeHtml(l.firmName) + '</td>' +
+        '<td>' + escapeHtml(l.utmContent || l.source) + '</td>' +
+        '<td class="td-num num">' + (dealValue(l) ? fmtMoney(dealValue(l)) : '—') + '</td>' +
+        '<td>' + (paymentOf(l) ? 'Received' : 'Awaiting payment') + '</td></tr>').join('') + '</tbody></table>';
   }
 
   // Ad name (UTM Content on the lead) joins to the spend sheets' Ad Name — see b2b.js.

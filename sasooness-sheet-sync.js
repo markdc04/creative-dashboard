@@ -53,7 +53,7 @@ function partnerDeduction(leads, walker) {
   return total;
 }
 
-// PPL ad spend: the A÷B×C share, with Walker Agency WA switched to the whole day from Dec 4.
+// PPL ad spend: the A÷B×C share, with Walker Agency WA switched to the whole day from Dec 3.
 // `from`/`to` bound a week. Omit them for the all-time summary.
 function pplWalkerSpend(leads, walker, from, to) {
   const raw = math.sharedCampaignSpend(leads, walker, { floorAtSent: false, dateOf: (l) => l.createdDate });

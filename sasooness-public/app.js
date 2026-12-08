@@ -702,7 +702,7 @@
         walkerLeads: b, n: c, cpl: b > 0 ? d.spend / b : 0, deduct: d.spend * share,
       });
     }
-    // Before Dec 4 the Walker WA campaign stays A÷B×C. From that day the share rows
+    // Before Dec 3 the Walker WA campaign stays A÷B×C. From that day the share rows
     // come out and the whole day's spend goes in, still split when two invoices share it.
     const keptWalker = ppl ? ClientMath.dropWalkerWaFullDays(walker) : walker;
     const fullWalker = ppl ? ClientMath.walkerWaFullSpend(state.walker, { from: state.range.start, to: state.range.end, shareOf }) : { days: [], total: 0 };

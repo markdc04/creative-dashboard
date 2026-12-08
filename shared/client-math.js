@@ -62,8 +62,8 @@
   // with no end date. Earlier days stay A÷B×C (Sasooness's share of the leads it was sent).
   const WALKER_WA_CAMPAIGN_ID = '24028653524';
   const WALKER_WA_CAMPAIGN_NAME = 'WAGENCY - WA - YT - LF - 07 14 26';
-  const WALKER_WA_FULL_FROM = '2026-12-04';
-  const WALKER_WA_FULL_NOTE = '100% Sasooness-budgeted from Dec 4';
+  const WALKER_WA_FULL_FROM = '2026-12-03';
+  const WALKER_WA_FULL_NOTE = '100% Sasooness-budgeted from Dec 3';
   function isWalkerWaCampaign(campaignId, name) {
     return campaignId === WALKER_WA_CAMPAIGN_ID || name === WALKER_WA_CAMPAIGN_NAME;
   }

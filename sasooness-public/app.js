@@ -674,10 +674,10 @@
     return ClientMath.sharedCampaignSpend(leads, state.walker, { floorAtSent: false, dateOf: function (l) { return l.createdDate; } });
   }
   // One breakdown for the Ad Spent tile and the Day by day table. Walker rows are
-  // that day's campaign spend × leads sent ÷ the campaign's own leads. W2 WA is
-  // Sasooness's campaign, so the whole day is included, except a day two invoices
-  // share: that day's W2 spend is split by how many of the day's leads each invoice
-  // holds (the same split as spendFor).
+  // that day's campaign spend × leads sent ÷ the campaign's own leads, except Walker
+  // Agency WA from WALKER_WA_FULL_FROM: that campaign is 100% Sasooness-budgeted, so the
+  // whole day counts. W2 WA is Sasooness's own campaign, so its whole day counts too.
+  // A day two invoices share is split by how many of the day's leads each invoice holds.
   function adSpendBreakdown(leads) {
     const walker = partnerDeduction(leads);
     const ppl = state.filters.program === 'ppl';
@@ -702,21 +702,26 @@
         walkerLeads: b, n: c, cpl: b > 0 ? d.spend / b : 0, deduct: d.spend * share,
       });
     }
+    // Before Dec 4 the Walker WA campaign stays A÷B×C. From that day the share rows
+    // come out and the whole day's spend goes in, still split when two invoices share it.
+    const keptWalker = ppl ? ClientMath.dropWalkerWaFullDays(walker) : walker;
+    const fullWalker = ppl ? ClientMath.walkerWaFullSpend(state.walker, { from: state.range.start, to: state.range.end, shareOf }) : { days: [], total: 0 };
     const rows = [
-      ...walker.days.map((d) => ({ ...d, campaign: d.name || d.campaignId || 'Walker' })),
+      ...keptWalker.days.map((d) => ({ ...d, campaign: d.name || d.campaignId || 'Walker' })),
+      ...fullWalker.days,
       ...ownRows,
     ].sort((a, b) => b.date.localeCompare(a.date) || String(a.campaign).localeCompare(String(b.campaign)));
     const ownTotal = ownRows.reduce((a, d) => a + d.deduct, 0);
     const byCampaign = new Map();
     for (const row of rows) {
       const cur = byCampaign.get(row.campaign) || { campaign: row.campaign, spend: 0, sent: 0, deduct: 0 };
-      cur.spend += row.spend; cur.sent += row.n; cur.deduct += row.deduct;
+      cur.spend += row.spend; cur.sent += row.n || 0; cur.deduct += row.deduct;
       byCampaign.set(row.campaign, cur);
     }
     return {
       rows,
       campaigns: [...byCampaign.values()].sort((a, b) => b.deduct - a.deduct),
-      total: walker.total + ownTotal,
+      total: keptWalker.total + fullWalker.total + ownTotal,
     };
   }
 
@@ -1492,7 +1497,9 @@
     const rep = replacementOf(leads, null);
     const toReplace = rep.flagged;
     const waOwn = waOwnDays(win.start, win.end).total;
-    const adSpent = partnerDeduction(leads).total + waOwn;
+    const walker = ClientMath.dropWalkerWaFullDays(partnerDeduction(leads));
+    const walkerFull = ClientMath.walkerWaFullSpend(state.walker, { from: win.start, to: win.end });
+    const adSpent = walker.total + walkerFull.total + waOwn;
     const cpl = total > 0 ? adSpent / total : 0;
     const revenue = PPL_PRICE_PER_LEAD * total;
     const budgetLeft = invoiceBudget(pplCurrentInvoice(win.end)).left;
@@ -1751,9 +1758,11 @@
     const shown = state.deductCampaign ? parts.rows.filter((d) => d.campaign === state.deductCampaign) : parts.rows;
     const rowHtml = (d) => '<tr><td>' + escapeHtml(d.date) + '</td><td class="name-cell">' + escapeHtml(d.campaign) + '</td>' +
       '<td class="td-num num">' + cents(d.spend) + '</td>' +
-      '<td class="td-num num">' + d.walkerLeads.toLocaleString('en-US') + '</td>' +
-      '<td class="td-num num">' + d.n + '</td>' +
-      '<td class="td-num num">' + (d.cpl ? cents(d.cpl) : dash) + '</td>' +
+      (d.full
+        ? '<td colspan="3">' + escapeHtml(ClientMath.WALKER_WA_FULL_NOTE) + '</td>'
+        : '<td class="td-num num">' + d.walkerLeads.toLocaleString('en-US') + '</td>' +
+          '<td class="td-num num">' + d.n + '</td>' +
+          '<td class="td-num num">' + (d.cpl ? cents(d.cpl) : dash) + '</td>') +
       '<td class="td-num num">' + (d.deduct ? cents(d.deduct) : dash) + '</td></tr>';
     const subtotal = (label, list) => {
       const sent = list.reduce((t, d) => t + d.n, 0);

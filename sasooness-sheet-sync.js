@@ -10,6 +10,7 @@
 const { writeSheetTab, upsertLineChart, setBasicFilter, boldRows } = require('./sheet-writer');
 const { programOfLead, programOfSigned } = require('./sasooness-public/program');
 const { exclusionOf } = require('./sasooness-public/replacements');
+const math = require('./shared/client-math');
 
 const SPREADSHEET_ID = '1PCSysjKer16YHJOvLMiG8flEu4ymVjja0dxFHEYB0J0';
 const SHEET_IDS = {
@@ -52,6 +53,15 @@ function partnerDeduction(leads, walker) {
   return total;
 }
 
+// PPL ad spend: the A÷B×C share, with Walker Agency WA switched to the whole day from Dec 4.
+// `from`/`to` bound a week. Omit them for the all-time summary.
+function pplWalkerSpend(leads, walker, from, to) {
+  const raw = math.sharedCampaignSpend(leads, walker, { floorAtSent: false, dateOf: (l) => l.createdDate });
+  const kept = math.dropWalkerWaFullDays(raw);
+  const full = math.walkerWaFullSpend(walker, { from: from || undefined, to: to || undefined });
+  return kept.total + full.total;
+}
+
 function replaceFlags(l) {
   const reason = (l.subStatus || '').toLowerCase();
   return { outOfState: reason.includes('out of state'), invalidPhone: reason.includes('valid phone') };
@@ -83,7 +93,7 @@ function buildSummaryRows(leads, program, data) {
   }
 
   if (program === 'ppl') {
-    const adSpent = partnerDeduction(leads, data.walker);
+    const adSpent = pplWalkerSpend(leads, data.walker);
     const revenue = PPL_PRICE_PER_LEAD * total;
     const profit = revenue - adSpent;
     const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
@@ -164,7 +174,8 @@ function buildWeeklyTrendsRows(leads, program, data) {
     weeks.forEach((w) => {
       const total = w.leads.length;
       const signed = w.leads.filter(isSignedCase).length;
-      const adSpend = partnerDeduction(w.leads, data.walker);
+      const dates = w.leads.map((l) => l.createdDate).filter(Boolean).sort();
+      const adSpend = pplWalkerSpend(w.leads, data.walker, dates[0], dates[dates.length - 1]);
       const revenue = PPL_PRICE_PER_LEAD * total;
       rows.push([w.label, total, signed, total ? Math.round((signed / total) * 1000) / 10 : 0, Math.round(adSpend * 100) / 100, revenue, Math.round((revenue - adSpend) * 100) / 100]);
     });

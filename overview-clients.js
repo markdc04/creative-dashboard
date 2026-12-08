@@ -117,7 +117,11 @@ function sasoonessRows(start, end) {
   const waLeads = data.leads.filter((l) => programOfLead(l) === 'ppl' && inRange(l.createdDate, start, end));
   const waSigned = data.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && inRange(l.signedUpDate, start, end));
   const waOwn = (data.campaignSpend || []).filter((r) => math.isWaOwnSpend(r) && inRange(r.date, start, end)).reduce((a, r) => a + r.spend, 0);
-  const waCost = partner(waLeads) + waOwn;
+  // Walker Agency WA is A÷B×C before Dec 4 and the whole day from Dec 4. Drop the share
+  // rows on those later days so the full day is not added on top of them.
+  const waWalker = math.dropWalkerWaFullDays(math.sharedCampaignSpend(waLeads, data.walker, { floorAtSent: false, dateOf: (l) => l.createdDate }));
+  const waFull = math.walkerWaFullSpend(data.walker, { from: start || undefined, to: end || undefined });
+  const waCost = waWalker.total + waFull.total + waOwn;
   const waSpendReady = ((data.walker && data.walker.spendDaily) || []).length > 0 || (data.campaignSpend || []).some(math.isWaOwnSpend);
   const waRevenue = WA_PRICE * waLeads.length;
   const azLeads = data.leads.filter((l) => programOfLead(l) === 'agency' && inRange(l.createdDate, start, end));

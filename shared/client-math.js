@@ -58,6 +58,57 @@
   const WA_OWN_FROM = '2026-11-13';
   function isWaOwnSpend(r) { return /\bWA\b/.test(r.campaign || '') && r.date >= WA_OWN_FROM; }
 
+  // Walker Agency's Washington campaign. Sasooness budgets the whole day from this date on,
+  // with no end date. Earlier days stay A÷B×C (Sasooness's share of the leads it was sent).
+  const WALKER_WA_CAMPAIGN_ID = '24028653524';
+  const WALKER_WA_CAMPAIGN_NAME = 'WAGENCY - WA - YT - LF - 07 14 26';
+  const WALKER_WA_FULL_FROM = '2026-12-04';
+  const WALKER_WA_FULL_NOTE = '100% Sasooness-budgeted from Dec 4';
+  function isWalkerWaCampaign(campaignId, name) {
+    return campaignId === WALKER_WA_CAMPAIGN_ID || name === WALKER_WA_CAMPAIGN_NAME;
+  }
+  function isWalkerWaFullDay(row) {
+    if (!row || !row.date || row.date < WALKER_WA_FULL_FROM) return false;
+    return isWalkerWaCampaign(row.campaignId, row.name || row.campaign);
+  }
+  // Take the A÷B×C rows off this campaign from WALKER_WA_FULL_FROM on, so the full-day
+  // amount below does not sit on top of a share for the same day.
+  function dropWalkerWaFullDays(result) {
+    const days = ((result && result.days) || []).filter((d) => !isWalkerWaFullDay(d));
+    return { days, total: days.reduce((a, d) => a + (d.deduct || 0), 0) };
+  }
+  // One row per day of this campaign's spend from WALKER_WA_FULL_FROM. `from`/`to` limit the
+  // dashboard range. shareOf(date) is 1 for all time; on an invoice it is that invoice's
+  // fraction of the day's leads, and 0 when the day has no leads (those days stay in all time).
+  function walkerWaFullSpend(walker, opts) {
+    const o = opts || {};
+    const shareOf = o.shareOf || function () { return 1; };
+    const nameOf = new Map(((walker && walker.campaigns) || []).map((c) => [c.campaignId, c.name || '']));
+    const byDate = new Map();
+    for (const r of (walker && walker.spendDaily) || []) {
+      const name = nameOf.get(r.campaignId) || '';
+      if (!isWalkerWaCampaign(r.campaignId, name)) continue;
+      if (!r.date || r.date < WALKER_WA_FULL_FROM) continue;
+      if (o.from && r.date < o.from) continue;
+      if (o.to && r.date > o.to) continue;
+      const cur = byDate.get(r.date) || { date: r.date, campaignId: r.campaignId, name: name || WALKER_WA_CAMPAIGN_NAME, spend: 0 };
+      cur.spend += r.spend || 0;
+      byDate.set(r.date, cur);
+    }
+    const days = [];
+    for (const d of byDate.values()) {
+      if (!(d.spend > 0)) continue;
+      const share = shareOf(d.date);
+      if (!(share > 0)) continue;
+      days.push({
+        date: d.date, campaignId: d.campaignId, campaign: d.name, name: d.name,
+        spend: d.spend, walkerLeads: 0, n: 0, cpl: 0, deduct: d.spend * share, full: true,
+      });
+    }
+    days.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    return { days, total: days.reduce((a, d) => a + d.deduct, 0) };
+  }
+
   // Agency (AZ) invoices, the same list the Sasooness page spends down. The fee on the page
   // is the open invoice's 35%, not 35% of spend and not every invoice added together.
   const AGENCY_INVOICE_FROM = '2026-10-01';
@@ -103,5 +154,9 @@
     return inv ? { fee: inv.fee, label: inv.label } : null;
   }
 
-  return { sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoiceFee, WA_OWN_FROM, AGENCY_INVOICE_FROM };
+  return {
+    sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoiceFee, WA_OWN_FROM, AGENCY_INVOICE_FROM,
+    WALKER_WA_CAMPAIGN_ID, WALKER_WA_CAMPAIGN_NAME, WALKER_WA_FULL_FROM, WALKER_WA_FULL_NOTE,
+    isWalkerWaCampaign, isWalkerWaFullDay, dropWalkerWaFullDays, walkerWaFullSpend,
+  };
 });

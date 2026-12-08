@@ -562,7 +562,11 @@ const server = http.createServer((req, res) => {
       const pages = s.scope === 'creative' ? ['dashboard', ...auth.extraPages(s)] : auth.extraPages(s);
       return pages.some((page) => grantCovers(pathname, page));
     }
-    return pathname === '/' + s.scope || pathname.startsWith('/' + s.scope + '/') || pathname === '/' + s.scope + '-api/data';
+    // One home dashboard, plus any extra pages on the user. /api/me is only opened when
+    // there is an extra page, so the sidebar can be built; a single-dashboard client stays as before.
+    const extra = auth.extraPages(s);
+    if (pathname === '/api/me' && extra.length > 0) return true;
+    return [s.scope, ...extra].filter(Boolean).some((page) => grantCovers(pathname, page));
   }
   if (session && !pathAllowed(session, url.pathname)) {
     if (isApiPath) {
@@ -707,7 +711,7 @@ const server = http.createServer((req, res) => {
   // short-lived cookie on that request and read back on every asset/API request that follows,
   // rather than relying on ?view=client being present every time. ?view=exit clears it.
   const previewScope = (/(?:^|;\s*)pv=([a-z]+)/.exec(req.headers.cookie || '') || [])[1] || null;
-  const pathScope = /^\/(sasooness|km|bryan)(?:\/|-api\/data$|$)/.exec(url.pathname);
+  const pathScope = /^\/(sasooness|km|bryan|ruy)(?:\/|-api\/data$|$)/.exec(url.pathname);
   let effectivePreviewScope = previewScope;
   if (!!session && session.role === 'admin' && pathScope) {
     if (url.searchParams.get('view') === 'client') {
@@ -742,10 +746,10 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  // Admin-only for now — Ruy has no client login or client view yet.
   if (url.pathname === '/ruy-api/data') {
+    const data = wantsClientView ? clientView.simplifyLeads(ruy.getData().leads, null, { program: false }) : ruy.getData();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(ruy.getData()));
+    res.end(JSON.stringify(data));
     return;
   }
 
@@ -802,11 +806,10 @@ const server = http.createServer((req, res) => {
   else if (rel.startsWith('/walker/')) { root = 'walker-public'; rel = rel.slice('/walker'.length); }
   else if (rel.startsWith('/b2b/')) { root = 'b2b-public'; rel = rel.slice('/b2b'.length); }
   else if (rel.startsWith('/overview/')) { root = 'overview-public'; rel = rel.slice('/overview'.length); }
-  else if (rel.startsWith('/ruy/')) { root = 'ruy-public'; rel = rel.slice('/ruy'.length); }
-  // A client-role session gets the shared, limited client-view app for any of the three client
-  // dashboards instead of the internal one admins/creative see at the same URL — one small static
-  // app that reads which client it's for from the URL path at runtime (see client-public/app.js).
-  else if (wantsClientView && (rel.startsWith('/sasooness/') || rel.startsWith('/km/') || rel.startsWith('/bryan/'))) {
+  else if (rel.startsWith('/ruy/') && !wantsClientView) { root = 'ruy-public'; rel = rel.slice('/ruy'.length); }
+  // A client-role session gets the shared, limited client-view app instead of the internal one
+  // admins see at the same URL. Ruy uses that same limited app.
+  else if (wantsClientView && (rel.startsWith('/sasooness/') || rel.startsWith('/km/') || rel.startsWith('/bryan/') || rel.startsWith('/ruy/'))) {
     const scope = rel.split('/')[1];
     root = 'client-public'; rel = rel.slice(('/' + scope).length);
   }

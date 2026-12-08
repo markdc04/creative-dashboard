@@ -27,11 +27,12 @@ function programOf(channel) {
 // correctly counts.
 function isSignedCase(l) { return isSignedStatus(l.status) || isSignedStatus(l.subStatus); }
 
-function simplifyLeads(leads, financials) {
+function simplifyLeads(leads, financials, opts) {
+  const withProgram = !opts || opts.program !== false;
   const rows = (leads || []).map((l) => ({
     name: l.name || '', date: l.createdDate || '', status: isSignedCase(l) ? 'Signed' : (l.status || ''),
-    program: programOf(l.channel),
-    reason: (l.status || '').toLowerCase().includes('reject') ? ((l.subStatus || '').trim() || '(no reason given)') : '',
+    program: withProgram ? programOf(l.channel) : '',
+    reason: (l.status || '').toLowerCase().includes('reject') ? ((l.subStatus || l.note || '').trim() || '(no reason given)') : '',
   }));
   const total = rows.length;
   const signed = rows.filter((r) => r.status === 'Signed').length;

@@ -32,6 +32,8 @@ const USERS = {
   'sasooness@loudrmedia.com': { name: 'Sasooness', role: 'client', scope: 'sasooness', hash: 'ee940c626b8990a04239f13734c61651$039b9f1d5733b123d0653b66a0752a63dbfa0cb77be21cf1d0b4f0f07cfede3a' },
   'km@loudrmedia.com': { name: 'KM Law', role: 'client', scope: 'km', hash: '1a38deddffac52aa1c302dd5349ed235$99c97d54f375428d57af3c77a2f27bfcc4ba1d130e5de2465eb75e74ecc234f4' },
   'bryan@loudrmedia.com': { name: 'Bryan Rodriguez', role: 'client', scope: 'bryan', hash: '3e545fd7e677ed179c4e550a80422354$646f64e3f0467a4525356aec6c1f0b0b034e4d589674adba366d6cbe82bf0283' },
+  // Sasooness, Ruy, and Bryan client views. extra is honored for client scopes in pathAllowed.
+  'bernardo@loudrmedia.com': { name: 'Bernardo', role: 'client', scope: 'sasooness', extra: ['ruy', 'bryan'], hash: 'd1092dfdc7b067118066e8923692d588$5d1deb2cae3072838b3f0ad502cf4dd0da5b4e5b0717ef7bcb109615f75c5916' },
 };
 
 // Work emails log into the same accounts as the first names.

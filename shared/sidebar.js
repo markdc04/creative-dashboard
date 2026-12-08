@@ -59,9 +59,16 @@
   fetch('/api/me', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((me) => {
     if (!me) return;
     if (me.role === 'client' && me.scope !== 'creative') {
-      nav.remove();
-      document.documentElement.classList.remove('has-sidebar', 'side-collapsed');
-      return;
+      const pages = new Set([me.scope, ...(me.extra || [])].filter(Boolean));
+      if (pages.size < 2) {
+        nav.remove();
+        document.documentElement.classList.remove('has-sidebar', 'side-collapsed');
+        return;
+      }
+      nav.querySelectorAll('.side-item').forEach((el) => {
+        const key = (el.getAttribute('href') || '').replace(/^\/|\/$/g, '');
+        if (!pages.has(key)) el.remove();
+      });
     }
     if (me.role === 'client' && me.scope === 'creative') {
       const extra = new Set(me.extra || []);

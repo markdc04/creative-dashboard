@@ -5,7 +5,7 @@
   // Which client this is comes from the URL path (/sasooness/, /km/, /bryan/) — the server
   // already scoped the login to exactly one of these, so this only ever reads the one it's for.
   const scope = location.pathname.split('/')[1];
-  const TITLES = { sasooness: 'Sasooness', km: 'KM Law Firm PLLC', bryan: 'Bryan Rodriguez' };
+  const TITLES = { sasooness: 'Sasooness', km: 'KM Law Firm PLLC', bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles Law Firm' };
 
   // An admin previewing this page (the server tracks this per-scope in a "pv" cookie, since the
   // ?view=client on the original link never reaches this script's own request) shouldn't see or

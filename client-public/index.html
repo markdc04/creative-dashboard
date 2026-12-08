@@ -15,6 +15,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <script src="/shared/pwa.js" defer></script>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/shared/sidebar.css">
 <link rel="stylesheet" href="/shared/back-to-top.css">
 </head>
 <body>
@@ -101,5 +102,18 @@
 </div>
 <script src="app.js"></script>
 <script src="/shared/back-to-top.js"></script>
+<script>
+  // A client with more than one dashboard gets a sidebar of just those pages.
+  // A single-dashboard client is left without one, the same as before.
+  fetch('/api/me', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (me) {
+    if (!me || me.role !== 'client') return;
+    var pages = [me.scope].concat(me.extra || []).filter(Boolean);
+    if (pages.length < 2) return;
+    var s = document.createElement('script');
+    s.src = '/shared/sidebar.js';
+    s.dataset.active = location.pathname.split('/')[1] || '';
+    document.body.appendChild(s);
+  }).catch(function () {});
+</script>
 </body>
 </html>

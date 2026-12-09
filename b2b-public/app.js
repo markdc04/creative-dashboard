@@ -233,6 +233,7 @@
     const rows = state.leads.filter((l) => isWonStage(l) && inRange(dateOf(l)) &&
       Object.keys(FIELD_OF).every((k) => !state.filters[k] || (l[FIELD_OF[k]] || '') === state.filters[k]) &&
       (state.filters.kind !== 'qualified' || isQualified(l))).sort((a, b) => (dateOf(a) < dateOf(b) ? 1 : -1));
+    $('#b2b-won').closest('.panel').style.display = rows.length ? '' : 'none'; // no Won deals, no Won section
     $('#won-sub').textContent = rows.length ? rows.length + ' deal' + (rows.length === 1 ? '' : 's') : '';
     $('#b2b-won').innerHTML = !rows.length ? '<p class="empty-msg">No won deals in this range.</p>' :
       '<table><thead><tr><th>Close Date</th><th>Name</th><th>Firm</th><th>Source / Ad</th><th class="th-num">Amount</th><th>Payment</th></tr></thead><tbody>' +

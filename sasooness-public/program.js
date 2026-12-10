@@ -5,11 +5,9 @@
 // one of those, so Rowland Hazard Keith (CA/CA on Lead Prosper WA) is a WA lead.
 //
 // Signed cases are that same channel, plus an LS045 lead whose case is in Washington and
-// who never landed on a WA intake tab: Christopher Noel Kycek (OG tab), Patrick Taylor Lee
-// (case location WA), and Cloud George Joseph Duran (WA/WA). Those three are WA signed
-// cases and Agency leads — they were Agency leads before the LS045 channel stamp, and they
-// must not join the 109. Robert M Plank is the same shape but not signed, so he is only an
-// Agency lead. State=CA with a blank case location is the CRM default, not a WA case.
+// who never landed on a WA intake tab. Those CRM-only LS045 rows are WA signed cases.
+// They are not Agency leads and they are not billed WA intake leads. State=CA with a
+// blank case location is the CRM default, not a WA case.
 // State = WA is not enough on its own for an LS004 OG lead (Raynold Maloney, Oswald George,
 // Howard Smith).
 //
@@ -42,7 +40,12 @@
     return isWaPlace(l.state) || isWaPlace(l.caseLocation);
   }
   function programOfLead(l) {
-    return isWaChannel(l || {}) ? 'ppl' : 'agency';
+    const lead = l || {};
+    if (isWaChannel(lead)) return 'ppl';
+    // A CRM-only LS045 Washington case is a WA signed case. It is not an Agency
+    // lead, and it is not one of the billed WA intake leads.
+    if (isLs045WaCase(lead)) return 'wa-crm';
+    return 'agency';
   }
   function programOfSigned(l) {
     const lead = l || {};

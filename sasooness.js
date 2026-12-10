@@ -39,7 +39,13 @@ const WAGENCY_EXTRA_GIDS = [
 
 // CRM-tracked leads with case management detail (Status/SubStatus/Case Type/Signed Up Date).
 const LEADS_B_DOC_ID = '1lQLiBZRZ93cgc1KVCFbgHT_EoCibGvjwOstkQ6runG8';
-const LEADS_B_GID = '1001225302';
+// AZ and WA are separate tabs now. Both are required. An empty, short, or renamed
+// tab is a hard failure: we log it and the dashboard shows a warning.
+const LEAD_TRACKERS = [
+  { gid: '1001225302', title: 'Lead Tracker AZ', minRows: 100 },
+  { gid: '743794308', title: 'Lead Tracker WA', minRows: 20 },
+];
+const TRACKER_HEADERS = ['Full Name', 'Created Date', 'Status', 'Signed Up Date', 'Marketing Source', 'Email'];
 // Same workbook's "2026" tab: the weekly report Sasooness reads (contacts, ad spend, signed,
 // signed referrals per week). Jan–Aug is one AZ block; from September it's AZ on the left and WA
 // on the right. The client's own dashboard takes its numbers from here so they match the sheet.
@@ -80,7 +86,7 @@ const SOURCE_CODES = { LS004: 'OG' };
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
   weekly: [], trackerRows: [],
-  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], updatedAt: null, lastError: null,
+  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], trackerWarnings: [], updatedAt: null, lastError: null,
 };
 
 // Signed is Status alone (column I on the Lead Tracker CRM sheet) — SubStatus (column J) holds
@@ -96,6 +102,18 @@ function isSigned(l) {
   return l.source === 'crm' && statusIs(l.status, 'Signed Up');
 }
 function normEmail(v) { return String(v || '').trim().toLowerCase(); }
+
+// "test" or "tst" as a word or the start of a word, in the name, email, or notes.
+// "loudr" counts when it sits next to one of those, which is how the internal
+// test rows are named ("test loudr", "Jim Loudr Test Lead").
+function looksLikeTest(...vals) {
+  const blob = vals.filter((v) => v != null && String(v).trim()).join(' ');
+  // "test" as a word or a prefix ("TEST", "testss"). "tst" only as its own word,
+  // so an email like tstyles@ is not treated as a test.
+  if (/\btest/i.test(blob)) return true;
+  if (/\btst\b/i.test(blob)) return true;
+  return /\bloudr\b/i.test(blob) && /\b(test|tst)\b/i.test(blob);
+}
 
 // Reads use the dashboard's read-only Sheets credential, same exchange as km.js.
 let waToken = null, waTokenExpiry = 0;
@@ -345,6 +363,8 @@ function mergeLeads(intakeSets, rowsB) {
     if (!keep.contactSource) keep.contactSource = other.contactSource;
     if (!keep.utmCampaign) keep.utmCampaign = other.utmCampaign;
     if (!keep.tabDate) keep.tabDate = other.tabDate;
+    if (!keep.tracker) keep.tracker = other.tracker;
+    if (!keep.signedUpDate) keep.signedUpDate = other.signedUpDate;
     for (const e of keep.emails) byEmail.set(e, keep);
     const kp = phone10(keep.phone); if (kp) byPhone.set(kp, keep);
     if (phone) byPhone.set(phone, keep);
@@ -354,6 +374,8 @@ function mergeLeads(intakeSets, rowsB) {
   for (const r of rowsB) {
     const email = normEmail(r['Email']);
     if (!email && !phone10(r['Mobile Phone'])) continue;
+    const notes = [r['SubStatus'], r['Notes'], r['Note'], r['Contact']].filter(Boolean).join(' ');
+    if (looksLikeTest(r['Full Name'], r['Email'], notes)) continue;
     place({
       email,
       name: r['Full Name'] || '',
@@ -374,14 +396,16 @@ function mergeLeads(intakeSets, rowsB) {
       opportunityId: '',
       channel: '',
       source: 'crm',
+      tracker: r._tracker || '',
     });
   }
   for (const { channel, rows } of intakeSets) {
     for (const r of rows) {
       const email = normEmail(r['Email']);
       if (!email && !phone10(r['Phone'])) continue;
-      // A row marked "test" is a system test, not a real lead.
-      if ((r['Reason for Rejection'] || '').trim().toLowerCase() === 'test') continue;
+      // A test row is not a real lead. Reason for Rejection used to be the only
+      // check; the name and email carry the same marker ("Pauline TEST", "roms tst").
+      if (looksLikeTest(r['Name'], r['Email'], r['Reason for Rejection'], r['Lead Status'], r['Notes'])) continue;
       place({
         email,
         name: r['Name'] || '',
@@ -634,15 +658,48 @@ function parseWeekLabel(label) {
   const iso = (d) => WEEKLY_YEAR + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0');
   return { start: iso(m[2]), end: iso(m[3]) };
 }
+// The 2026 tab repeats a header each month, and a "CONTACTED LEADS" column was
+// inserted, so the metric columns are not at fixed offsets. Read them by header
+// text. The left block is Agency (AZ). A second block, when present, is PPL (WA).
+function weeklyBlocks(row) {
+  const hits = [];
+  row.forEach((cell, i) => {
+    const t = String(cell || '').trim();
+    if (/^total contacts$/i.test(t)) hits.push({ key: 'contacts', i });
+    else if (/^ad spend$/i.test(t)) hits.push({ key: 'spend', i });
+    else if (/^signed lead$/i.test(t)) hits.push({ key: 'signed', i });
+    else if (/^signed referrals$/i.test(t)) hits.push({ key: 'referrals', i });
+  });
+  if (!hits.some((h) => h.key === 'contacts')) return null;
+  const groups = [];
+  let cur = null;
+  for (const h of hits) {
+    if (!cur || cur.some((x) => x.key === h.key)) { cur = []; groups.push(cur); }
+    cur.push(h);
+  }
+  return groups.map((g, idx) => {
+    const cols = {};
+    for (const h of g) cols[h.key] = h.i;
+    return { program: idx === 0 ? 'agency' : 'ppl', cols, labelCol: (cols.contacts || 1) - 1 };
+  });
+}
 function parseWeekly(csv) {
   const weeks = [];
+  let blocks = [];
   for (const row of parseCSVRows(csv)) {
-    for (const [program, at] of [['agency', 0], ['ppl', 9]]) {
-      const span = parseWeekLabel(row[at]);
+    const next = weeklyBlocks(row);
+    if (next) { blocks = next; continue; }
+    for (const block of blocks) {
+      if (block.cols.contacts == null || block.cols.spend == null || block.cols.signed == null) continue;
+      const label = row[block.labelCol];
+      const span = parseWeekLabel(label);
       if (!span) continue;
       weeks.push({
-        program, label: String(row[at]).trim(), ...span,
-        contacts: num(row[at + 1]), spend: num(row[at + 2]), signed: num(row[at + 4]), referrals: num(row[at + 7]),
+        program: block.program, label: String(label).trim(), ...span,
+        contacts: num(row[block.cols.contacts]),
+        spend: num(row[block.cols.spend]),
+        signed: num(row[block.cols.signed]),
+        referrals: num(row[block.cols.referrals]),
       });
     }
   }
@@ -661,11 +718,61 @@ function campaignResolver() {
   return (utm) => (!utm ? '' : names.get(utm.toLowerCase()) || ids.get(utm) || utm);
 }
 
+async function leadTrackerTitles() {
+  const html = await fetchText('https://docs.google.com/spreadsheets/d/' + LEADS_B_DOC_ID + '/htmlview');
+  const titles = new Map();
+  const re = /items\.push\(\{name: "([^"]+)", pageUrl:[^}]*gid=(\d+)/g;
+  let m;
+  while ((m = re.exec(html))) titles.set(m[2], m[1]);
+  return titles;
+}
+function trackerProblem(tab, rows, titles) {
+  const problems = [];
+  const headers = rows[0] ? Object.keys(rows[0]) : [];
+  const missing = TRACKER_HEADERS.filter((h) => !headers.includes(h));
+  const title = titles && titles.get(tab.gid);
+  if (titles && !title) problems.push(`${tab.title} (gid ${tab.gid}) is not in the workbook`);
+  else if (title && title !== tab.title) problems.push(`${tab.title} (gid ${tab.gid}) is named "${title}"`);
+  if (!rows.length) problems.push(`${tab.title} came back empty`);
+  else if (rows.length < tab.minRows) problems.push(`${tab.title} has only ${rows.length} rows`);
+  if (missing.length) problems.push(`${tab.title} is missing ${missing.join(', ')}`);
+  return problems;
+}
+async function fetchLeadTrackers() {
+  let titles = null;
+  const warnings = [];
+  try { titles = await leadTrackerTitles(); }
+  catch (err) {
+    const msg = `Lead Tracker tab names could not be checked (${err.message})`;
+    console.error(msg);
+    warnings.push(msg);
+  }
+  const groups = [];
+  for (const tab of LEAD_TRACKERS) {
+    let rows = [];
+    try {
+      const text = await fetchText(csvUrl(tab.gid, LEADS_B_DOC_ID));
+      if (!text || text.trimStart().startsWith('<')) throw new Error('the response was not a CSV');
+      rows = parseCSV(text).map((r) => ({ ...r, _tracker: tab.title }));
+    } catch (err) {
+      const msg = `${tab.title} could not be read (${err.message})`;
+      console.error(msg);
+      warnings.push(msg);
+      groups.push({ tab, rows: [] });
+      continue;
+    }
+    const problems = trackerProblem(tab, rows, titles);
+    for (const msg of problems) console.error(msg);
+    warnings.push(...problems);
+    groups.push({ tab, rows });
+  }
+  return { rows: groups.flatMap((g) => g.rows), warnings };
+}
 async function pollAll() {
   try {
-    const [intakeCsvs, csvB, weeklyCsv, allLeadsCsv, tabCsv, casesCsv, walkerCsv, walkerStateCsvs, metaDaily, metaCampaignDaily, metaAdCampaigns] = await Promise.all([
+    const [intakeCsvs, trackers, weeklyCsv, allLeadsCsv, tabCsv, casesCsv, walkerCsv, walkerStateCsvs, metaDaily, metaCampaignDaily, metaAdCampaigns] = await Promise.all([
       Promise.all(INTAKE_TABS.map((t) => fetchText(csvUrl(t.gid, INTAKE_DOC_ID)))),
-      fetchText(csvUrl(LEADS_B_GID, LEADS_B_DOC_ID)),
+      fetchLeadTrackers(),
       fetchText(csvUrl(WEEKLY_GID, LEADS_B_DOC_ID)),
       fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID)),
       fetchText(csvUrl(SASOONESS_TAB_GID, WORKBOOK_ID)),
@@ -685,9 +792,12 @@ async function pollAll() {
     } catch (err) {
       console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
     }
-    const rowsB = parseCSV(csvB);
-    if (intakeSets[0].rows.length < 10 || rowsB.length < 10) {
-      console.warn(`[${new Date().toISOString()}] Sasooness leads sheet looks broken (OG=${intakeSets[0].rows.length}, CRM=${rowsB.length} rows) — keeping last known-good leads`);
+    const rowsB = trackers.rows;
+    cache.trackerWarnings = trackers.warnings;
+    cache.lastError = trackers.warnings.length ? trackers.warnings.join(' ') : null;
+    const trackerBroken = trackers.warnings.some((w) => /empty|only \d+ rows|missing|could not be read|not in the workbook/.test(w));
+    if (intakeSets[0].rows.length < 10 || rowsB.length < 10 || (trackerBroken && cache.leads.length)) {
+      console.error(`[${new Date().toISOString()}] Sasooness lead trackers look broken (OG=${intakeSets[0].rows.length}, CRM=${rowsB.length} rows)${trackers.warnings.length ? ': ' + trackers.warnings.join('; ') : ''} — keeping last known-good leads`);
     } else {
       cache.leads = mergeLeads(intakeSets, rowsB);
       cache.trackerRows = rowsB;
@@ -820,7 +930,7 @@ function getData() {
   };
   return {
     leads, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
-    campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule }, updatedAt: cache.updatedAt, lastError: cache.lastError,
+    campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule, warnings: cache.trackerWarnings || [] }, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 

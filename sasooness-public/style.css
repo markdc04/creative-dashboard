@@ -18,6 +18,7 @@ body{
 .brandbar{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:18px;flex-wrap:wrap;}
 .brandlogo{height:34px;width:auto;display:block;}
 .live-pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:100px;background:var(--surface-raised);border:1px solid var(--border);font-size:12px;color:var(--text-dim);}
+.tracker-warning{margin:12px 0 0;padding:12px 14px;border:1px solid #8a2b2b;background:#2a1212;color:#ffb4b4;border-radius:8px;font-size:14px;line-height:1.4;}
 .live-dot{width:7px;height:7px;border-radius:50%;background:var(--profit);box-shadow:0 0 0 3px var(--profit-dim);animation:pulse 2s infinite;flex:none;}
 @keyframes pulse{0%,100%{opacity:1;box-shadow:0 0 0 3px var(--profit-dim);}50%{opacity:.55;box-shadow:0 0 0 6px transparent;}}
 .refresh-btn{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--surface-raised);border:1px solid var(--border);color:var(--text-dim);cursor:pointer;transition:color .12s,border-color .12s,transform .12s;}

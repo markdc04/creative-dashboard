@@ -175,6 +175,18 @@
     }
     return byDate;
   }
+  // Spend on a day with no WA lead used to be left out of every invoice. It belongs
+  // to whichever invoice is open that day. A day that does have leads is still split
+  // by those leads when two invoices share it.
+  function invoiceSpendShare(date, inv, counts) {
+    if (!inv) return 1;
+    const row = counts && counts.get(date);
+    if (row && row.total) return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
+    const ranges = pplInvoiceRanges().filter((r) => r.start && date >= r.start && date <= r.end);
+    if (!ranges.length) return 0;
+    const owner = ranges[ranges.length - 1];
+    return owner.key === 'inv' + inv.invoiceNumber ? 1 : 0;
+  }
   // The invoice quick filters only appear on the PPL (WA) tab. They sit at the top of the
   // dropdown, one option per invoice, and are rebuilt on every render so a newly opened
   // invoice shows up without a reload.
@@ -367,7 +379,7 @@
   const NO_CAMPAIGN = '@none';
 
   const state = {
-    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] }, wagencyDaily: [],
+    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] }, wagencyDaily: [], warnings: [],
     search: '',
     range: { key: 'all', start: null, end: null },
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
@@ -508,6 +520,7 @@
       state.schedule = (d.settings && d.settings.schedule) || [];
       state.walker = d.walker || state.walker;
       state.wagencyDaily = d.wagencyDaily || [];
+      state.warnings = (d.settings && d.settings.warnings) || [];
       setLive(true);
     } catch (err) {
       setLive(false);
@@ -535,6 +548,14 @@
   // Lead Tracker sheet, 2026-11-11: several WA rows are Status=Referred/SubStatus=Signed Up with
   // a real Signed Up Date, which the old Status==="Signed Up" check silently dropped).
   function isSignedCase(l) { return !!(l.signedUpDate && String(l.signedUpDate).trim()); }
+  // Referrals are signed cases marked referral, plus the three November cases Mark
+  // counts on the AZ report. Cost per case uses Signed only, not these.
+  const KNOWN_REFERRALS = ['melissa klein', 'cynthia house', 'edel ruiz'];
+  function isReferral(l) {
+    if (/\breferr/i.test(l.status || '') || /\breferr/i.test(l.subStatus || '')) return true;
+    const name = String(l.name || '').toLowerCase().replace(/\s+/g, ' ');
+    return KNOWN_REFERRALS.some((n) => name.includes(n));
+  }
   // The CRM's raw status column has a dozen+ values (Referred, Lost, Hold, Chase, AZ Chase,
   // Existing Client, blank, ...) that don't matter day to day — collapsed to the three that do.
   function statusBucket(l) {
@@ -558,14 +579,11 @@
   function leadsFor(skip, ignoreDate, basis) {
     const f = state.filters;
     const platformOf = f.platform && skip !== 'platform' ? campaignPlatform() : null;
-    // A finished invoice is its own 50 leads, so the shared last day does not also pull in
-    // the next invoice. The invoice still filling is a date window from its first lead
-    // through today — the same window as typing those dates by hand. Using the 50-count
-    // bucket there hid the other leads that arrived on its first day (3 leads on 11/25
-    // already belonged to invoice 2, so the button showed 12 while Nov 25–today showed 15).
+    // Every invoice filter, including the one still filling, is that invoice's own
+    // leads. A date window through today also pulled in the previous invoice's leads
+    // on the shared first day (2 of the Nov 25 leads belong to invoice 2).
     const inv = !ignoreDate ? selectedInvoice() : null;
-    const invMeta = inv ? pplInvoiceRanges()[inv.invoiceNumber - 1] : null;
-    const invLeads = inv && !(invMeta && invMeta.filling) ? new Set(inv.leads) : null;
+    const invLeads = inv ? new Set(inv.leads) : null;
     // With the Signed filter on, the date range picks leads by Signed Up Date (same as the Signed
     // Cases tile), so every case signed in the range is listed even if it came in earlier.
     const signedView = f.status && skip !== 'status' && (f.status === SIGNED || f.status === 'Signed');
@@ -604,11 +622,7 @@
     const ppl = f.program === 'ppl' && skip !== 'program';
     const inv = ppl ? selectedInvoice() : null;
     const counts = inv ? invoiceLeadsByDate() : null;
-    const shareOf = (date) => {
-      const row = counts.get(date);
-      if (!row || !row.total) return 0;
-      return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
-    };
+    const shareOf = (date) => invoiceSpendShare(date, inv, counts);
     return state.campaignSpend.filter((r) => {
       if (isWaOwnSpend(r) !== ppl) return false;
       if (f.campaign && skip !== 'campaign' && r.campaign !== f.campaign) return false;
@@ -685,12 +699,7 @@
     const ppl = state.filters.program === 'ppl';
     const inv = ppl ? selectedInvoice() : null;
     const counts = inv ? invoiceLeadsByDate() : null;
-    const shareOf = (date) => {
-      if (!inv) return 1;
-      const row = counts.get(date);
-      if (!row || !row.total) return 0;
-      return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
-    };
+    const shareOf = (date) => invoiceSpendShare(date, inv, counts);
     const ownDays = ppl ? waOwnDays(state.range.start, state.range.end).days : [];
     const invLeadSet = inv ? new Set(inv.leads) : null;
     const w2Sent = (date) => {
@@ -787,7 +796,9 @@
     // can still have signed inside it (and vice versa), so this is a separately date-filtered set
     // from `leads` above (which stays Created-Date-based for everything else: Total Leads,
     // Rejected, spend/budget windows).
-    const signed = leadsFor(undefined, true, 'signed').filter((l) => isSignedCase(l) && inRange(l.signedUpDate)).length;
+    const signedRows = leadsFor(undefined, true, 'signed').filter((l) => isSignedCase(l) && inRange(l.signedUpDate));
+    const referralCount = signedRows.filter(isReferral).length;
+    const signed = signedRows.length - referralCount;
     const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
     const conversionRate = total > 0 ? (signed / total) * 100 : 0;
     const program = state.filters.program;
@@ -826,8 +837,9 @@
       const dash = '—';
       tiles = [
         ['leads', 'Total Leads', total.toLocaleString('en-US'), ogCount ? lpCount + ' Lead Prosper + ' + ogCount + ' OG WA' : programLabel(program) + ' program', 'Click to clear the filters'],
-        ['signed', 'Signed Cases', signed.toLocaleString('en-US'), 'signed up in this range', 'Click to show only signed cases'],
-        ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date) ÷ leads (by created date)', ''],
+        ['signed', 'Signed', signed.toLocaleString('en-US'), 'signed up in this range, referrals excluded', 'Click to show only signed cases'],
+        ['', 'Referrals', referralCount.toLocaleString('en-US'), 'marked referral, or a known AZ referral', ''],
+        ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date, referrals excluded) ÷ leads (by created date)', ''],
         ['replace', 'To Replace', toReplace.value, toReplace.sub, toReplace.title],
         ['', 'Replacement Rate', pct(rep.rate), replacementRateNote(rep), ''],
         ['', 'Revenue', money(revenue), '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads', ''],
@@ -835,7 +847,7 @@
         ['', 'Profit', money(profit), pct(margin) + ' margin · revenue − ad spend', ''],
         ['', 'CPL (Cost / Lead)', cpl ? money(cpl) : dash, 'ad spend ÷ leads', ''],
         ['', 'Budget Left', money(budgetLeft), pplBudgetNote, ''],
-        ['', 'Cost / Case', costPerCase ? money(costPerCase) : dash, signed ? 'ad spend ÷ signed cases' : 'no signed cases yet', ''],
+        ['', 'Cost / Case', costPerCase ? money(costPerCase) : dash, signed ? 'ad spend ÷ signed cases, referrals excluded' : 'no signed cases yet', ''],
         ['', 'Client CPC', cpcWithFee ? money(cpcWithFee) : dash, signed ? 'what the client pays per case · revenue ÷ signed cases' : 'no signed cases yet', ''],
       ];
     } else {
@@ -900,9 +912,10 @@
       tiles = [
         ['leads', 'Total Leads', total.toLocaleString('en-US'), rejected ? rejected.toLocaleString('en-US') + ' rejected' : '', 'Click to clear the filters'],
         ['', 'Cost / Lead', cpl ? money(cpl) : dash, costsMeaningful ? 'ad spend ÷ leads' : noSplit, ''],
-        ['signed', 'Signed Cases', signed.toLocaleString('en-US'), 'signed up in this range', 'Click to show only signed cases'],
-        ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date) ÷ leads (by created date)', ''],
-        ['', 'CPC (Cost / Case)', costPerCase ? money(costPerCase) : dash, !costsMeaningful ? noSplit : signed ? 'ad spend ÷ signed cases' : 'no signed cases yet', ''],
+        ['signed', 'Signed', signed.toLocaleString('en-US'), 'signed up in this range, referrals excluded', 'Click to show only signed cases'],
+        ['', 'Referrals', referralCount.toLocaleString('en-US'), 'marked referral, or a known AZ referral', ''],
+        ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date, referrals excluded) ÷ leads (by created date)', ''],
+        ['', 'CPC (Cost / Case)', costPerCase ? money(costPerCase) : dash, !costsMeaningful ? noSplit : signed ? 'ad spend ÷ signed cases, referrals excluded' : 'no signed cases yet', ''],
         ['__break__'],
         ['', 'Ad Spend', money(totalSpend), money(ownSpend) + ' own ads + ' + money(partnerSpend) + ' Lead Prosper', ''],
         ['', 'Ad Budget Left', contractOk ? (inv ? (inv.left < 0 ? '-' : '') + '$' + Math.abs(inv.left).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : money(adBudgetLeft)) : dash, contractOk ? invBudgetNote : '', ''],
@@ -1410,7 +1423,10 @@
     for (const l of signedLeads) signedGroups.get(programOfSigned(l)).push(l);
     const selected = state.filters.program;
     const groups = new Map(PROGRAMS.map((p) => [p.key, []]));
-    for (const l of leads) groups.get(programOfLead(l)).push(l);
+    for (const l of leads) {
+      const bucket = groups.get(programOfLead(l));
+      if (bucket) bucket.push(l);
+    }
     const pplView = state.filters.program === 'ppl';
     const metricHead = $('#program-metric-th');
     if (metricHead) metricHead.textContent = pplView ? 'To replace' : 'Rejected';
@@ -1474,7 +1490,7 @@
     const leads = state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate >= win.start && l.createdDate <= win.end);
     const total = leads.length;
     // Signed by Signed Up Date within the window, not Created Date — same rule as renderKpis.
-    const signed = state.leads.filter((l) => programOfSigned(l) === 'agency' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
+    const signed = state.leads.filter((l) => programOfSigned(l) === 'agency' && isSignedCase(l) && !isReferral(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
     const rejected = leads.filter((l) => statusClass(l.status) === 'status-pill--rejected').length;
     const ownSpend = azOwnSpendRows().filter((r) => r.date >= win.start && r.date <= win.end).reduce((a, r) => a + r.spend, 0);
     const partnerSpend = partnerDeduction(leads).total;
@@ -1508,7 +1524,7 @@
     const leads = state.leads.filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= win.start && l.createdDate <= win.end);
     const total = leads.length;
     // Signed by Signed Up Date within the window, not Created Date — same rule as renderKpis.
-    const signed = state.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
+    const signed = state.leads.filter((l) => programOfSigned(l) === 'ppl' && isSignedCase(l) && !isReferral(l) && l.signedUpDate >= win.start && l.signedUpDate <= win.end).length;
     const rep = replacementOf(leads, null);
     const toReplace = rep.flagged;
     const waOwn = waOwnDays(win.start, win.end).total;
@@ -1595,7 +1611,7 @@
   function renderSegmentTabs() {
     const base = leadsFor('program');
     const counts = { og: 0, agency: 0, ppl: 0 };
-    for (const l of base) counts[programOfLead(l)]++;
+    for (const l of base) if (counts[programOfLead(l)] != null) counts[programOfLead(l)]++;
     const sel = state.filters.program;
     const tab = (key, label, n) => '<button class="segment-tab' + (sel === key ? ' is-active' : '') + '" data-segment="' + key + '">' + escapeHtml(label) + '<span class="n">' + n.toLocaleString('en-US') + '</span></button>';
     $('#segment-tabs').innerHTML = PROGRAMS.map((p) => tab(p.key, p.label, counts[p.key])).join('');
@@ -1895,6 +1911,12 @@
   }
 
   function render() {
+    const warn = $('#tracker-warning');
+    if (warn) {
+      const text = (state.warnings || []).join(' ');
+      warn.hidden = !text;
+      warn.textContent = text;
+    }
     // Which statuses the donut shows individually (the rest fold into "Other") — computed first
     // because an "Other statuses" filter is defined in terms of it.
     syncInvoiceOptions();

@@ -5,8 +5,8 @@
 // one of those, so Rowland Hazard Keith (CA/CA on Lead Prosper WA) is a WA lead.
 //
 // Signed cases are that same channel, plus an LS045 lead whose case is in Washington and
-// who never landed on a WA intake tab. Those CRM-only LS045 rows are WA signed cases.
-// They are not Agency leads and they are not billed WA intake leads. State=CA with a
+// who never landed on a WA intake tab. CRM-only LS045 rows (no intake channel at all)
+// are not Agency leads and they are not billed WA intake leads. State=CA with a
 // blank case location is the CRM default, not a WA case.
 // State = WA is not enough on its own for an LS004 OG lead (Raynold Maloney, Oswald George,
 // Howard Smith).
@@ -42,9 +42,11 @@
   function programOfLead(l) {
     const lead = l || {};
     if (isWaChannel(lead)) return 'ppl';
-    // A CRM-only LS045 Washington case is a WA signed case. It is not an Agency
-    // lead, and it is not one of the billed WA intake leads.
-    if (isLs045WaCase(lead)) return 'wa-crm';
+    // Every LS045 row with no intake channel comes from the WA tracker. Those
+    // rows are not Agency leads and they are not billed WA intake leads, whether
+    // or not the case location says WA. A person who already arrived on an AZ
+    // intake tab has that channel and stays an Agency lead.
+    if (place(lead.marketingSource) === 'LS045' && !lead.channel) return 'wa-crm';
     return 'agency';
   }
   function programOfSigned(l) {

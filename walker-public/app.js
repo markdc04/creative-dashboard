@@ -535,7 +535,7 @@
   $('#range-start').value = initial.start || '';
   $('#range-end').value = initial.end || '';
 
-  // The overlay is visible by default (see index.html/style.css) so it covers the page from the
+  // The overlay is visible by default (see /shared/style.css) so it covers the page from the
   // very first paint, not just after this script runs — hidden once the first section's data has
   // actually loaded, whether that load succeeded or failed (a stuck "Loading…" forever on a
   // network error would be worse than just showing whatever's on the page underneath).

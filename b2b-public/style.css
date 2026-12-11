@@ -1,4 +1,4 @@
-/* B2B report page — sits on top of /walker/style.css. The side preview panel matches the
+/* B2B report page — sits on top of /shared/style.css. The side preview panel matches the
    Creative Dashboard's: it pushes the page over instead of covering it. */
 #b2b-kpis{grid-template-columns:repeat(3,minmax(0,1fr));}
 #b2b-kpis-2{grid-template-columns:repeat(4,minmax(0,1fr));}

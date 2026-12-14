@@ -134,7 +134,9 @@
   const isPaid = (l) => !unpaidKind(l) && !/^(direct( traffic)?)?$/i.test((l.utmContent || '').trim()) && !isOnboarding(l);
   const isOnboarding = (l) => /^loudr client onboarding$/i.test((l.source || '').trim()); // existing client, not an ad result
   const isWonStage = (l) => /^won\b/i.test(l.stage || '');
-  const paymentOf = (l) => PAYMENTS_RECEIVED[(l.name || '').trim().toLowerCase()] || (l.paymentDate ? { amount: 0, date: l.paymentDate } : null);
+  // The sheet's Payment Amount + Payment Received Date win; the list above covers older deals without them.
+  const paymentOf = (l) => (l.paymentDate && l.paymentAmount > 0 ? { amount: l.paymentAmount, date: l.paymentDate } : null)
+    || PAYMENTS_RECEIVED[(l.name || '').trim().toLowerCase()] || (l.paymentDate ? { amount: 0, date: l.paymentDate } : null);
   const isWon = (l) => isWonStage(l) && !!paymentOf(l); // closed = won in GHL AND payment received
   const paidDate = (l) => (paymentOf(l) || {}).date || null;
   const dealValue = (l) => (paymentOf(l) || {}).amount || 0;

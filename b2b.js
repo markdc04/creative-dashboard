@@ -58,6 +58,8 @@ function parseLeads(csv) {
       // Optional: the date the payment hit the bank, if the synced sheet ever gets this column.
       // A deal only counts as closed once its payment is received (see b2b-public/app.js).
       paymentDate: leadDate(r['Payment Received Date'] || r['Payment Date']) || null,
+      // Optional: what was actually received, as typed in the sheet ("19875" or "$19,875.00").
+      paymentAmount: Number(String(r['Payment Amount'] || '').replace(/[$,\s]/g, '')) || 0,
     });
   }
   return leads;

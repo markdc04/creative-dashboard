@@ -7,14 +7,8 @@ const ruy = require('./ruy');
 const bryan = require('./bryan');
 const sasooness = require('./sasooness');
 const { programOfLead } = require('./sasooness-public/program');
-
-// Same invoice rules the client pages already use. Delivered is never read from the
-// tracker: those cells go stale. Pack size is the page's own target, or the tracker
-// when the page has no target of its own (Bryan).
-const RUY_PACK = 50;
-const BRYAN_PACK_FROM = '2026-11-16';
-const WA_PACK = 50;
-const WA_PACK_FROM = '2026-09-21';
+const { exclusionOf } = require('./sasooness-public/replacements');
+const packConfig = require('./shared/pack-config');
 
 const WHOP_TTL_MS = 10 * 60 * 1000;
 let packs = [];
@@ -259,35 +253,93 @@ function compose(client, purchased, delivered, extra) {
     remaining: gap > 0 ? gap : 0,
     over,
     complete: gap <= 0,
-    renewal: gap <= 14,
+    renewal: gap <= 14 && !extraNote.renewalNote,
+    renewalNote: extraNote.renewalNote || '',
     renewalWhy: gap < 0 ? over + ' over the ' + purchased + ' paid for' : gap === 0 ? 'Pack complete' : gap + (gap === 1 ? ' lead remaining' : ' leads remaining'),
     pace: extraNote.pace || '',
   }];
+}
+function waFlag(l) {
+  const reason = String(l.subStatus || '').trim().toLowerCase();
+  const outOfState = reason.includes('out of state');
+  const invalidPhone = reason.includes('valid phone');
+  const excluded = (outOfState || invalidPhone) && exclusionOf(l);
+  return {
+    outOfState: outOfState && !excluded,
+    invalidPhone: invalidPhone && !excluded,
+    flagged: (outOfState || invalidPhone) && !excluded,
+  };
+}
+function waInvoices(leads) {
+  const size = packConfig.sasoonessWa.size;
+  const sorted = leads.filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= packConfig.sasoonessWa.from)
+    .sort((a, b) => String(a.createdDate).localeCompare(String(b.createdDate)));
+  const rows = [];
+  for (let i = 0; i < sorted.length; i += size) {
+    const chunk = sorted.slice(i, i + size);
+    let owed = 0, outOfState = 0, invalidPhone = 0;
+    for (const l of chunk) {
+      const f = waFlag(l);
+      if (f.flagged) owed++;
+      if (f.outOfState) outOfState++;
+      if (f.invalidPhone) invalidPhone++;
+    }
+    // Leads that arrived after this invoice's 50 fill its replacement obligation,
+    // up to the number the To Replace tile owes. Nothing has arrived after the open invoice.
+    const after = sorted.length - (i + chunk.length);
+    const delivered = Math.min(owed, after);
+    rows.push({
+      n: rows.length + 1,
+      purchased: size,
+      leads: chunk.length,
+      owed, delivered, still: Math.max(0, owed - delivered),
+      outOfState, invalidPhone,
+      open: i + size >= sorted.length,
+    });
+  }
+  return rows;
 }
 function lineFor(client) {
   if (client.kind !== 'PPL') return [];
   if (client.key === 'ruy') {
     const data = ruy.getData();
     if (!data.updatedAt) return [];
-    return compose(client, RUY_PACK, (data.leads || []).length, { label: 'Prepaid pack' });
+    const cfg = packConfig.ruy;
+    let rest = (data.leads || []).length;
+    const done = [];
+    let current = null;
+    for (let i = 0; i < cfg.packs.length; i++) {
+      const p = cfg.packs[i];
+      const delivered = Math.min(p.size, rest);
+      rest -= delivered;
+      const row = compose(client, p.size, delivered, { label: 'Pack ' + p.n })[0];
+      const last = i === cfg.packs.length - 1;
+      if (!last && delivered >= p.size) done.push(row);
+      else { current = row; break; }
+    }
+    if (!current) return [];
+    current.history = done.map((d) => d.label + ' completed at ' + d.purchased).join('. ');
+    return [current];
   }
   if (client.key === 'bryan') {
     const data = bryan.getData();
     if (!data.updatedAt) return [];
     const size = sheetSize(client);
     if (size == null) return [];
-    const delivered = (data.leads || []).filter((l) => l.createdDate >= BRYAN_PACK_FROM).length;
-    return compose(client, size, delivered, { label: 'From Nov 16' });
+    const from = packConfig.bryan.from;
+    const delivered = (data.leads || []).filter((l) => l.createdDate >= from).length;
+    return compose(client, size, delivered, { label: 'From Nov 16', renewalNote: packConfig.bryan.renewalNote });
   }
   if (client.key === 'sasooness-wa') {
     const data = sasooness.getData();
     if (!data.updatedAt) return [];
-    const leads = (data.leads || []).filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= WA_PACK_FROM)
-      .sort((a, b) => String(a.createdDate).localeCompare(String(b.createdDate)));
-    const n = leads.length;
-    const invoiceNumber = n === 0 ? 1 : (n % WA_PACK === 0 ? n / WA_PACK : Math.floor(n / WA_PACK) + 1);
-    const delivered = n === 0 ? 0 : (n % WA_PACK === 0 ? WA_PACK : n % WA_PACK);
-    return compose(client, WA_PACK, delivered, { label: 'Invoice ' + invoiceNumber });
+    const invoices = waInvoices(data.leads || []);
+    const open = invoices[invoices.length - 1];
+    if (!open) return [];
+    const line = compose(client, open.purchased, open.leads, { label: 'Invoice ' + open.n })[0];
+    line.replacements = invoices;
+    line.replacement = { owed: open.owed, delivered: open.delivered, still: open.still, outOfState: open.outOfState, invalidPhone: open.invalidPhone };
+    return [line];
   }
   return [];
 }

@@ -139,9 +139,12 @@
         const packs = c.packs || [];
         const packInner = !packs.length
           ? dash(c.kind === 'PPL' ? 'No pack on the tracker' : 'Agency, not a lead pack')
-          : packs.map((p) => shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + (p.over > 0 ? p.over + ' over' : shown(p.remaining))).join('<br>');
-        const renew = packs.some((p) => p.complete)
-          ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal || p.complete).map((p) => p.renewalWhy).join('; ')) + '">Due</span>'
+          : packs.map((p) => (p.label ? esc(p.label) + ': ' : '') + shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + (p.over > 0 ? p.over + ' over' : shown(p.remaining)) + (p.history ? '<span class="ov-mini-metric">' + esc(p.history) + '</span>' : '')).join('<br>');
+        const noted = packs.map((p) => p.renewalNote).filter(Boolean);
+        const renew = noted.length
+          ? '<span class="ov-mini-metric">' + esc(noted.join(' ')) + '</span>'
+          : packs.some((p) => p.complete)
+          ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.complete).map((p) => p.renewalWhy).join('; ')) + '">Due</span>'
           : packs.some((p) => p.renewal)
           ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal).map((p) => p.renewalWhy).join('; ')) + '">Approaching</span>'
           : dash('');

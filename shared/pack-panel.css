@@ -4,6 +4,12 @@
 .pack-name { font-size: 13px; font-weight: 700; margin-bottom: 8px; }
 .pack-line + .pack-line { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pack-flag { margin: 12px 0 0; color: #d9a441; font-size: 13px; font-weight: 700; }
+.pack-note { margin: 8px 0 0; color: var(--text-dim); font-size: 13px; }
+.pack-table { width: 100%; margin-top: 14px; border-collapse: collapse; font-size: 13px; }
+.pack-table th, .pack-table td { text-align: right; padding: 6px 8px 6px 0; font-weight: 500; }
+.pack-table th:first-child, .pack-table td:first-child { text-align: left; }
+.pack-table th { color: var(--text-faint); font-size: 11px; letter-spacing: .04em; text-transform: uppercase; }
+.pack-table tr.is-open td { color: var(--accent); }
 .pack-whop { margin: 8px 0 0; color: var(--text-dim); font-size: 13px; }
 .pack-empty { margin: 0; color: var(--text-faint); font-size: 13px; }
 .ov-renew { color: #d9a441; font-size: 12px; font-weight: 700; margin-top: 2px; }

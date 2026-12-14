@@ -8,9 +8,10 @@
   const CAMPAIGN_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
   // Ruy prepaid $25,000 for 50 leads at $500 per lead (PPL), regardless of status. Revenue is
   // $500 × leads delivered, up to the 50 paid for; Budget Left is what's still owed in leads.
-  const PRICE_PER_LEAD = 500;
-  const PREPAID = 25000;
-  const LEAD_TARGET = 50;
+  const PRICE_PER_LEAD = LoudrPacks.ruy.price;
+  const PACKS = LoudrPacks.ruy.packs;
+  const LEAD_TARGET = PACKS.reduce((a, p) => a + p.size, 0);
+  const PREPAID = LEAD_TARGET * PRICE_PER_LEAD;
 
   const NO_CAMPAIGN = 'Not traced to a campaign';
   const STATUSES = ['Signed', 'Rejected', 'Reviewing'];
@@ -187,8 +188,8 @@
     const { total: spend } = dailyDeduction(leads);
     const cpl = total > 0 && spend > 0 ? spend / total : 0;
     const costPerCase = signed > 0 && spend > 0 ? spend / signed : 0;
-    // Revenue counts every delivered lead up to the 50 paid for; the budget is a whole-contract
-    // number, so it always uses every lead to date (not the date filter).
+    // Two prepaid packs of 50. Revenue in the selected range counts those leads up to 100.
+    // Budget Left is the whole contract, so it uses every lead to date.
     const billed = Math.min(total, LEAD_TARGET);
     const revenue = billed * PRICE_PER_LEAD;
     const profit = revenue - spend;
@@ -209,7 +210,7 @@
       ],
       [
       ['Ad Spend', money(spend), 'Ruy’s share of the shared Texas campaigns'],
-      ['Revenue', money(revenue), '$' + PRICE_PER_LEAD + ' × ' + billed.toLocaleString('en-US') + ' leads' + (total > billed ? ' (' + (total - billed) + ' over the ' + LEAD_TARGET + ' paid for)' : '')],
+      ['Revenue', money(revenue), '$' + PRICE_PER_LEAD + ' × ' + billed.toLocaleString('en-US') + ' leads across ' + PACKS.length + ' packs of ' + PACKS[0].size],
       ['Profit', money(profit), pct(margin) + ' margin · revenue − ad spend'],
       ],
       [

@@ -15,8 +15,9 @@ const math = require('./shared/client-math');
 const BRYAN_PRICE = 350;
 const BRYAN_FEE = { '2026-09': 1250, '2026-10': 1250 };
 const BRYAN_AUGUST = 20000;
-const RUY_PRICE = 500;
-const RUY_CAP = 50;
+const packConfig = require('./shared/pack-config');
+const RUY_PRICE = packConfig.ruy.price;
+const RUY_CAP = packConfig.ruy.packs.reduce((a, p) => a + p.size, 0);
 const WA_PRICE = 425;
 
 function inRange(date, start, end) {

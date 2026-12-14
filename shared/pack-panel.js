@@ -33,8 +33,13 @@
     panel.hidden = false;
     const whop = billing && billing.whop;
     body.innerHTML = lines.map((line) => {
-      const flagText = line.complete ? 'Renewal due' : (line.renewal ? 'Renewal approaching' : '');
+      const flagText = line.renewalNote ? '' : (line.complete ? 'Renewal due' : (line.renewal ? 'Renewal approaching' : ''));
       const flag = flagText ? '<p class="pack-flag">' + esc(flagText) + (line.renewalWhy ? ' — ' + esc(line.renewalWhy) : '') + '</p>' : '';
+      const note = line.renewalNote ? '<p class="pack-note">' + esc(line.renewalNote) + '</p>' : '';
+      const history = line.history ? '<p class="pack-note">' + esc(line.history) + '</p>' : '';
+      const reps = (line.replacements || []).length ? '<table class="pack-table"><thead><tr><th>Invoice</th><th>To replace</th><th>Sent after</th><th>Still owed</th></tr></thead><tbody>' +
+        line.replacements.map((r) => '<tr' + (r.open ? ' class="is-open"' : '') + '><td>' + r.n + (r.open ? ' (open)' : '') + '</td><td>' + r.owed + '</td><td>' + r.delivered + '</td><td>' + r.still + '</td></tr>').join('') +
+        '</tbody></table><p class="pack-note">To replace is out of state plus invalid phone on that invoice, the same count as the To Replace tile. Sent after is later leads counted toward that invoice, up to the number owed.</p>' : '';
       const pay = (line.whop || whop) ? '<p class="pack-whop">Whop · ' + esc(whopText(line.whop || whop)) + '</p>' : '';
       const leftLabel = line.over > 0 ? 'Over' : 'Remaining';
       const leftValue = line.over > 0 ? num(line.over) : num(line.remaining);
@@ -44,7 +49,7 @@
         '<div><div class="pack-label">Purchased</div><div class="pack-value">' + num(line.purchased) + '</div></div>' +
         '<div><div class="pack-label">Delivered</div><div class="pack-value">' + num(line.delivered) + '</div></div>' +
         '<div><div class="pack-label">' + leftLabel + '</div><div class="pack-value">' + leftValue + '</div></div>' +
-        '</div>' + flag + pay + '</div>';
+        '</div>' + history + note + flag + reps + pay + '</div>';
     }).join('');
   }
   window.LoudrPack = { render };

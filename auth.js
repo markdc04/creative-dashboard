@@ -27,6 +27,8 @@ const USERS = {
   // server.js is deny-by-default for the creative and leaderboard scopes, so a page is
   // reachable only when it is named here.
   'creatives@loudrmedia.com': { name: 'Creative Team', role: 'client', scope: 'leaderboard', hash: '37d6ca2ee27b7e4a2105f7eebdeb1ae6$000a6c8e9eb3c082f3a3b6461282dfa4bd1bbdfc99bf12ab692c630b50083c04' },
+  // Same leaderboard-only grant as the shared creative-team login. Nothing else.
+  'carlos@loudrmedia.com': { name: 'Carlos Sone', role: 'client', scope: 'leaderboard', hash: '8dd10d660d5896c397b5745e42aa3782$1d4d423ddc5dda8dc6afa982118f153b2fe41c1d43692ccd8b9bc71c3966a494' },
   // Leaderboard + Creative Dashboard, plus the B2B dashboard. No other client dashboard.
   'lucia@loudrmedia.com': { name: 'Lucia', role: 'client', scope: 'creative', extra: ['b2b'], hash: '30e238323e31e897a8993c87887d6369$9850fed33b390f375c3d40782b56fa376820a2888278aca6ff7cdb25c0e88699' },
   'sasooness@loudrmedia.com': { name: 'Sasooness', role: 'client', scope: 'sasooness', hash: 'ee940c626b8990a04239f13734c61651$039b9f1d5733b123d0653b66a0752a63dbfa0cb77be21cf1d0b4f0f07cfede3a' },

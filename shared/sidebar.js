@@ -51,22 +51,23 @@
   });
 
   // Logged in -> show who you are (and drop the lock); logged out -> the Dashboard item shows a
-  // lock. A client login normally only ever owns one page (the leaderboard, for the shared
-  // creative-team login, or their own dashboard for the others) so it gets no sidebar at all,
-  // same as the other client-facing pages — there's nothing for it to navigate between. The
-  // "creative" scope is the exception: it owns the Leaderboard and the Creative Dashboard, so
-  // it keeps a sidebar trimmed to those two, plus any page named in me.extra (Lucia: B2B).
+  // lock. A client with a single client dashboard gets no sidebar. A leaderboard-only login
+  // keeps a sidebar with just the Creative Leaderboard. The "creative" scope owns the
+  // Leaderboard and the Creative Dashboard, plus any page named in me.extra (Lucia: B2B).
   fetch('/api/me', { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((me) => {
     if (!me) return;
     if (me.role === 'client' && me.scope !== 'creative') {
       const pages = new Set([me.scope, ...(me.extra || [])].filter(Boolean));
-      if (pages.size < 2) {
+      // One client dashboard has nowhere else to go, so the sidebar comes off. The
+      // leaderboard is that login's home, so it stays as the only item.
+      if (pages.size < 2 && me.scope !== 'leaderboard') {
         nav.remove();
         document.documentElement.classList.remove('has-sidebar', 'side-collapsed');
         return;
       }
       nav.querySelectorAll('.side-item').forEach((el) => {
-        const key = (el.getAttribute('href') || '').replace(/^\/|\/$/g, '');
+        const href = el.getAttribute('href') || '';
+        const key = href === '/' ? 'leaderboard' : href.replace(/^\/|\/$/g, '');
         if (!pages.has(key)) el.remove();
       });
     }

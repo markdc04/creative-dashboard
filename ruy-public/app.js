@@ -113,6 +113,7 @@
       state.leads = d.leads || [];
       state.walker = d.walker || state.walker;
       if (window.LoudrPack) LoudrPack.render(d.billing);
+      if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
     } catch (err) {
       setLive(false);

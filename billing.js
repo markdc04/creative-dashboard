@@ -9,6 +9,7 @@ const sasooness = require('./sasooness');
 const { programOfLead } = require('./sasooness-public/program');
 const { exclusionOf } = require('./sasooness-public/replacements');
 const packConfig = require('./shared/pack-config');
+const clientDetails = require('./client-details');
 
 const WHOP_TTL_MS = 10 * 60 * 1000;
 let packs = [];
@@ -257,6 +258,7 @@ function compose(client, purchased, delivered, extra) {
     renewalNote: extraNote.renewalNote || '',
     renewalWhy: gap < 0 ? over + ' over the ' + purchased + ' paid for' : gap === 0 ? 'Pack complete' : gap + (gap === 1 ? ' lead remaining' : ' leads remaining'),
     pace: extraNote.pace || '',
+    pricePerLead: extraNote.pricePerLead || null,
   }];
 }
 function waFlag(l) {
@@ -299,6 +301,12 @@ function waInvoices(leads) {
   }
   return rows;
 }
+function termFields(key) {
+  const details = clientDetails.forKeys([key]);
+  if (!details.connected) return null;
+  const row = (details.clients || []).find((c) => c && c.parsed);
+  return row ? row.fields : null;
+}
 function lineFor(client) {
   if (client.kind !== 'PPL') return [];
   if (client.key === 'ruy') {
@@ -319,16 +327,23 @@ function lineFor(client) {
     }
     if (!current) return [];
     current.history = done.map((d) => d.label + ' completed at ' + d.purchased).join('. ');
+    const terms = termFields('ruy');
+    if (terms && terms.pricePerLead) current.pricePerLead = terms.pricePerLead;
     return [current];
   }
   if (client.key === 'bryan') {
     const data = bryan.getData();
     if (!data.updatedAt) return [];
-    const size = sheetSize(client);
+    const terms = termFields('bryan');
+    const size = (terms && (terms.cap || terms.packLeads)) || sheetSize(client);
     if (size == null) return [];
     const from = packConfig.bryan.from;
     const delivered = (data.leads || []).filter((l) => l.createdDate >= from).length;
-    return compose(client, size, delivered, { label: 'From Nov 16', renewalNote: packConfig.bryan.renewalNote });
+    return compose(client, size, delivered, {
+      label: 'From Nov 16',
+      renewalNote: packConfig.bryan.renewalNote,
+      pricePerLead: terms && terms.pricePerLead,
+    });
   }
   if (client.key === 'sasooness-wa') {
     const data = sasooness.getData();

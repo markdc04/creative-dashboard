@@ -36,6 +36,7 @@
       const flagText = line.renewalNote ? '' : (line.complete ? 'Renewal due' : (line.renewal ? 'Renewal approaching' : ''));
       const flag = flagText ? '<p class="pack-flag">' + esc(flagText) + (line.renewalWhy ? ' — ' + esc(line.renewalWhy) : '') + '</p>' : '';
       const note = line.renewalNote ? '<p class="pack-note">' + esc(line.renewalNote) + '</p>' : '';
+      const price = line.pricePerLead != null ? '<p class="pack-note">$' + esc(line.pricePerLead) + ' per lead</p>' : '';
       const history = line.history ? '<p class="pack-note">' + esc(line.history) + '</p>' : '';
       const reps = (line.replacements || []).length ? '<table class="pack-table"><thead><tr><th>Invoice</th><th>To replace</th><th>Sent after</th><th>Still owed</th></tr></thead><tbody>' +
         line.replacements.map((r) => '<tr' + (r.open ? ' class="is-open"' : '') + '><td>' + r.n + (r.open ? ' (open)' : '') + '</td><td>' + r.owed + '</td><td>' + r.delivered + '</td><td>' + r.still + '</td></tr>').join('') +
@@ -49,7 +50,7 @@
         '<div><div class="pack-label">Purchased</div><div class="pack-value">' + num(line.purchased) + '</div></div>' +
         '<div><div class="pack-label">Delivered</div><div class="pack-value">' + num(line.delivered) + '</div></div>' +
         '<div><div class="pack-label">' + leftLabel + '</div><div class="pack-value">' + leftValue + '</div></div>' +
-        '</div>' + history + note + flag + reps + pay + '</div>';
+        '</div>' + price + history + note + flag + reps + pay + '</div>';
     }).join('');
   }
   window.LoudrPack = { render };

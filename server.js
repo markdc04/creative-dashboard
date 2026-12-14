@@ -9,6 +9,7 @@ const sasooness = require('./sasooness');
 const { syncSasoonessSheet } = require('./sasooness-sheet-sync');
 const { syncClientSheets } = require('./client-sheet-sync');
 const overview = require('./overview');
+const clientDetails = require('./client-details');
 const km = require('./km');
 const bryan = require('./bryan');
 const ruy = require('./ruy');
@@ -729,7 +730,9 @@ const server = http.createServer((req, res) => {
   // admin who is not previewing the client view, so a client login never receives it.
   function withBilling(data, keys) {
     const includeWhop = !!(session && session.role === 'admin' && !clientPreview);
-    return Object.assign({}, data, { billing: overview.billingFor(keys, { includeWhop }) });
+    const out = Object.assign({}, data, { billing: overview.billingFor(keys, { includeWhop }) });
+    if (includeWhop) out.details = clientDetails.forKeys(keys);
+    return out;
   }
 
   if (url.pathname === '/sasooness-api/data') {

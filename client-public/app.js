@@ -162,6 +162,7 @@
       state.weeks = d.weeks || null;
       if (scope === 'sasooness') buildSasoonessOptions();
       state.billing = d.billing || null;
+      if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
     } catch (err) {
       setLive(false);

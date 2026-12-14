@@ -523,6 +523,7 @@
       state.wagencyDaily = d.wagencyDaily || [];
       state.warnings = (d.settings && d.settings.warnings) || [];
       state.billing = d.billing || null;
+      if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
     } catch (err) {
       setLive(false);

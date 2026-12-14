@@ -148,6 +148,7 @@
       ];
       state.settings = d.settings || state.settings;
       if (window.LoudrPack) LoudrPack.render(d.billing);
+      if (window.LoudrDetails) LoudrDetails.render(d.details);
       injectHistorical2025();
       setLive(true);
     } catch (err) {

@@ -302,6 +302,7 @@
     const r = await fetch('/walker-api/data?tab=' + tab, { cache: 'no-store' });
     const json = await r.json();
     if (json.billing) state.billing = json.billing;
+    if (window.LoudrDetails) LoudrDetails.render(json.details);
     if (window.LoudrPack) LoudrPack.render(state.billing, { side: state.section === 'agency' ? 'walker-agency' : 'walker' });
     return json.rows || [];
   }

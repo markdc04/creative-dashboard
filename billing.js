@@ -59,8 +59,11 @@ function clientNeedles(client) {
   return new Set([name, norm(key), ...(extra[key] || [])].filter(Boolean));
 }
 
+function packHasNumbers(pack) {
+  return pack.packSize != null || pack.delivered != null || pack.remaining != null;
+}
 function packMatches(client, pack) {
-  if (!pack || client.kind !== 'PPL') return false;
+  if (!pack || !packHasNumbers(pack)) return false;
   const pc = norm(pack.client);
   const state = norm(pack.state);
   const needles = clientNeedles(client);

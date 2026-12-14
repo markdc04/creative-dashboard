@@ -138,7 +138,7 @@
           : '';
         const packs = c.packs || [];
         const packInner = !packs.length
-          ? dash(c.kind === 'PPL' ? 'No pack on the tracker' : 'No pay-per-lead pack')
+          ? dash('No pack on the tracker')
           : packs.map((p) => shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + shown(p.remaining)).join('<br>');
         const renew = packs.some((p) => p.renewal)
           ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal).map((p) => p.renewalWhy).join('; ')) + '">Approaching</span>'

@@ -111,6 +111,7 @@
       const d = await r.json();
       state.leads = d.leads || [];
       state.walker = d.walker || state.walker;
+      if (window.LoudrPack) LoudrPack.render(d.billing);
       setLive(true);
     } catch (err) {
       setLive(false);

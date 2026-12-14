@@ -521,6 +521,7 @@
       state.walker = d.walker || state.walker;
       state.wagencyDaily = d.wagencyDaily || [];
       state.warnings = (d.settings && d.settings.warnings) || [];
+      if (window.LoudrPack) LoudrPack.render(d.billing);
       setLive(true);
     } catch (err) {
       setLive(false);

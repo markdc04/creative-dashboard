@@ -20,7 +20,10 @@
     return '<span class="ov-click" data-d="' + (details.length - 1) + '" title="' + esc(title || 'Show the rows') + '">' + text + '</span>';
   }
   const td = (inner, title) => '<td class="num"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + inner + '</td>';
-  const colCount = () => (showAll ? 10 : 7);
+  const shown = (n) => (n == null || !isFinite(Number(n)) ? '—' : int(n));
+  const convText = (m) => (!m || m.conversion == null ? '—' : pct(m.conversion));
+  const caseText = (m) => (!m || m.costPerCase == null ? '—' : money(m.costPerCase));
+  const colCount = () => (showAll ? 18 : 15);
 
   function moneyCell(row, spec) {
     if (row.unnetted && row.profit == null && row.revenue != null) {
@@ -94,7 +97,8 @@
 
   function renderTable() {
     const extraHead = showAll ? '<th class="num">Cost / lead</th><th class="num">Cost / case</th><th class="num">Revenue</th>' : '';
-    $('#client-head').innerHTML = '<tr><th class="ov-client">Client</th><th class="ov-dotcol" aria-label="Status"></th><th class="num">Leads</th><th class="num">Signed</th><th class="num">Profit</th><th class="num">Margin</th><th class="num">Client ad spend</th>' + extraHead + '</tr>';
+    const billingHead = '<th class="num">Pack</th><th class="num">Renewal</th><th class="num">Whop</th><th class="num">Account</th><th class="num">Week conv.</th><th class="num">Week cost / case</th><th class="num">Overall conv.</th><th class="num">Overall cost / case</th>';
+    $('#client-head').innerHTML = '<tr><th class="ov-client">Client</th><th class="ov-dotcol" aria-label="Status"></th><th class="num">Leads</th><th class="num">Signed</th><th class="num">Profit</th><th class="num">Margin</th><th class="num">Client ad spend</th>' + billingHead + extraHead + '</tr>';
     document.querySelector('.ov-table').classList.toggle('is-full', showAll);
     $('#cols-btn').textContent = showAll ? 'Hide extra columns' : 'Show all columns';
     const groups = new Map();
@@ -114,7 +118,8 @@
       const open = !collapsed.has(label);
       if (rows.length > 1) {
         const spendKnown = rows.every((r) => r.clientAdSpend != null);
-        const extra = showAll ? '<td></td><td></td>' + td(rows.every((r) => r.revenue != null) ? money(rows.reduce((a, r) => a + r.revenue, 0)) : quiet('')) : '';
+        const blanks = '<td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td>';
+        const extra = blanks + (showAll ? '<td></td><td></td>' + td(rows.every((r) => r.revenue != null) ? money(rows.reduce((a, r) => a + r.revenue, 0)) : quiet('')) : '');
         html += '<tr class="ov-state"><td class="ov-client"><button type="button" class="ov-state-btn" data-toggle-state="' + esc(label) + '"><span class="ov-chev' + (open ? ' is-open' : '') + '"></span>' + esc(label) + '</button></td><td></td>' +
           td(s.leads == null ? quiet('A client in this state has no lead count') : int(s.leads)) +
           td(s.signed == null ? quiet('A client in this state has no signed count') : int(s.signed)) +
@@ -131,7 +136,22 @@
         const more = showAll
           ? td(c.costPerLead == null ? dash('') : money(c.costPerLead)) + td(c.costPerCase == null ? dash('') : money(c.costPerCase)) + td(c.revenue == null ? dash('') : money(c.revenue))
           : '';
-        html += '<tr class="ov-row">' + name + dot + leads + signed + moneyCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + marginCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + clientSpendCell(c) + more + '</tr>';
+        const packs = c.packs || [];
+        const packInner = !packs.length
+          ? dash(c.kind === 'PPL' ? 'No pack on the tracker' : 'No pay-per-lead pack')
+          : packs.map((p) => shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + shown(p.remaining)).join('<br>');
+        const renew = packs.some((p) => p.renewal)
+          ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal).map((p) => p.renewalWhy).join('; ')) + '">Approaching</span>'
+          : dash('');
+        const whop = !c.whop ? dash('')
+          : (c.whop.matched && (c.whop.status || c.whop.lastPaymentDate)
+            ? esc(c.whop.status || c.whop.label) + (c.whop.lastPaymentDate ? '<span class="ov-mini-metric">' + esc(c.whop.lastPaymentDate) + (c.whop.lastPaymentAmount != null ? ' · $' + Math.round(c.whop.lastPaymentAmount).toLocaleString('en-US') : '') + '</span>' : '')
+            : esc(c.whop.label || 'Whop not connected'));
+        const account = c.account
+          ? esc(c.account.state === 'paused' ? 'Paused' : c.account.state === 'launched' ? 'Launched' : c.account.state) + (c.account.why ? '<span class="ov-mini-metric">' + esc(c.account.why) + '</span>' : '')
+          : dash('No launched or paused status on the sheet');
+        const billing = td(packInner, 'Purchased / delivered / remaining') + td(renew) + td(whop) + td(account) + td(convText(c.week)) + td(caseText(c.week)) + td(convText(c.overall)) + td(caseText(c.overall));
+        html += '<tr class="ov-row">' + name + dot + leads + signed + moneyCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + marginCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + clientSpendCell(c) + billing + more + '</tr>';
       }
     }
     $('#client-body').innerHTML = html || '<tr><td class="ov-quiet" colspan="' + span + '">No clients loaded yet.</td></tr>';
@@ -178,13 +198,15 @@
 
   function render() {
     details.length = 0;
-    $('#range').textContent = 'All time, the same range each client dashboard opens on. Pacific time.';
+    const week = data.week;
+    $('#range').textContent = 'All time, the same range each client dashboard opens on. Pacific time.'
+      + (week ? ' Week is ' + week.start + ' through ' + week.end + '.' : '');
     renderProblems();
     renderFresh();
     renderKpis();
     renderBreakdown();
     renderTable();
-    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
+    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Pack figures come from the from_mark_ppl tracker. Renewal approaching means 14 or fewer leads left, or about 7 days left at the pace that tracker states. Whop shows last payment only when WHOP_API_KEY is set. Week is Monday through yesterday. Conversion is signed divided by leads. A dash means that source has no figure. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
   }
 
   function load(force) {

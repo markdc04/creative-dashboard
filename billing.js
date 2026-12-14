@@ -1,0 +1,262 @@
+// Pack, renewal, account status, and Whop payment for the overview and the
+// per-client dashboards. The sheet half is filled by overview's poll. The Whop
+// half is filled only when WHOP_API_KEY is set, and the key never leaves the server.
+const https = require('https');
+const matches = require('./whop-clients');
+
+const WHOP_TTL_MS = 10 * 60 * 1000;
+let packs = [];
+let accounts = [];
+let sheetLoaded = false;
+let whopCache = { at: 0, connected: false, members: [], memberships: [], payments: [], error: null };
+
+function norm(s) {
+  return String(s || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function noteSheet(packRows, summaryRows) {
+  packs = packRows || [];
+  accounts = summaryRows || [];
+  sheetLoaded = true;
+}
+
+function dailyPace(pace) {
+  const s = String(pace == null ? '' : pace).trim();
+  if (!s) return null;
+  if (/^[\d.,]+$/.test(s)) {
+    const n = Number(s.replace(/,/g, ''));
+    return isFinite(n) && n > 0 ? n : null;
+  }
+  const m = /(\d+(?:\.\d+)?)\s*(?:leads?)?\s*(?:\/|per)\s*day/i.exec(s);
+  return m ? Number(m[1]) : null;
+}
+
+// 14 or fewer leads left, or about a week left at the pace the tracker states.
+function renewalOf(pack) {
+  if (!pack || pack.remaining == null || !isFinite(pack.remaining)) return { approaching: false, why: '' };
+  const reasons = [];
+  if (pack.remaining <= 14) reasons.push(pack.remaining + ' leads remaining');
+  const rate = dailyPace(pack.pace);
+  if (rate) {
+    const days = pack.remaining / rate;
+    if (days <= 7) reasons.push('about ' + Math.max(0, Math.round(days)) + ' days left at ' + rate + '/day');
+  }
+  return { approaching: reasons.length > 0, why: reasons.join('; ') };
+}
+
+function clientNeedles(client) {
+  const key = client.key || '';
+  const name = norm(client.name);
+  const extra = {
+    bryan: ['bryan', 'bryan rodriguez'],
+    ruy: ['ruy', 'ruy mireles'],
+    'sasooness-wa': ['sasooness wa', 'sasooness washington'],
+    'sasooness-az': ['sasooness az', 'sasooness arizona'],
+    km: ['km', 'km law', 'km law firm'],
+    walker: ['walker', 'walker ppl', 'walker ca', 'walker nw'],
+    b2b: ['b2b'],
+  };
+  return new Set([name, norm(key), ...(extra[key] || [])].filter(Boolean));
+}
+
+function packMatches(client, pack) {
+  if (!pack || client.kind !== 'PPL') return false;
+  const pc = norm(pack.client);
+  const state = norm(pack.state);
+  const needles = clientNeedles(client);
+  const nameHit = needles.has(pc) || [...needles].some((n) => n && (pc === n || pc.startsWith(n + ' ') || n.startsWith(pc + ' ')));
+  if (!nameHit) return false;
+  if (client.key === 'sasooness-wa') return state === 'wa' || state === 'washington' || /\bwa\b|washington/.test(pc);
+  if (client.key === 'sasooness-az') return state === 'az' || state === 'arizona' || /\baz\b|arizona/.test(pc);
+  if (client.state && state && state !== norm(client.state) && state !== norm(client.stateLabel)) return false;
+  return true;
+}
+
+function packLine(client, pack) {
+  const renewal = renewalOf(pack);
+  return {
+    key: client.key,
+    label: pack.state ? pack.client + ' · ' + pack.state : pack.client,
+    purchased: pack.packSize,
+    delivered: pack.delivered,
+    remaining: pack.remaining,
+    pace: pack.pace || '',
+    renewal: renewal.approaching,
+    renewalWhy: renewal.why,
+  };
+}
+
+function accountOf(client) {
+  const needles = clientNeedles(client);
+  const rows = accounts.filter((r) => {
+    const name = norm(r.client);
+    const key = norm(r.key);
+    return needles.has(name) || needles.has(key);
+  });
+  if (!rows.length) return null;
+  const paused = rows.find((r) => /paused|inactive|hidden/i.test(r.statusText || ''));
+  const row = paused || rows.find((r) => !/^(green|red|orange|grey|gray)$/i.test(String(r.statusText || '').trim())) || null;
+  if (!row) return null;
+  const text = String(row.statusText || '').trim();
+  const why = String(row.statusNote || '').trim();
+  if (/paused|inactive|hidden/i.test(text)) return { state: 'paused', why: why || text };
+  if (/launch|active|live/i.test(text)) return { state: 'launched', why: why || '' };
+  if (/^(green|red|orange|grey|gray)$/i.test(text)) return null;
+  return { state: text, why };
+}
+
+function whopGet(path) {
+  const key = process.env.WHOP_API_KEY;
+  return new Promise((resolve, reject) => {
+    const req = https.request('https://api.whop.com/api/v1' + path, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + key, Accept: 'application/json' },
+    }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          reject(new Error('Whop ' + res.statusCode));
+          return;
+        }
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (err) { reject(err); }
+      });
+    });
+    req.on('error', reject);
+    req.setTimeout(20000, () => req.destroy(new Error('Whop request timed out')));
+    req.end();
+  });
+}
+
+async function listAll(path) {
+  const out = [];
+  let cursor = '';
+  for (let page = 0; page < 5; page++) {
+    const sep = path.includes('?') ? '&' : '?';
+    const json = await whopGet(path + (cursor ? sep + 'after=' + encodeURIComponent(cursor) : ''));
+    out.push(...(json.data || []));
+    const info = json.page_info || {};
+    if (!info.has_next_page || !info.end_cursor) break;
+    cursor = info.end_cursor;
+  }
+  return out;
+}
+
+async function refreshWhop() {
+  if (!process.env.WHOP_API_KEY) {
+    whopCache = { at: Date.now(), connected: false, members: [], memberships: [], payments: [], error: null };
+    return whopCache;
+  }
+  if (whopCache.connected && !whopCache.error && Date.now() - whopCache.at < WHOP_TTL_MS) return whopCache;
+  try {
+    const [members, memberships, payments] = await Promise.all([
+      listAll('/members?first=100'),
+      listAll('/memberships?first=100'),
+      listAll('/payments?statuses=paid&first=100&order=paid_at'),
+    ]);
+    whopCache = { at: Date.now(), connected: true, members, memberships, payments, error: null };
+  } catch (err) {
+    whopCache = { at: Date.now(), connected: true, members: [], memberships: [], payments: [], error: err.message || 'Whop request failed' };
+  }
+  return whopCache;
+}
+
+function memberName(m) {
+  return norm((m.user && m.user.name) || m.display_name || m.name);
+}
+function memberEmail(m) {
+  return norm(m.email);
+}
+
+function statusLabel(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'active' || s === 'completed' || s === 'paid') return 'paid';
+  if (s === 'past_due') return 'past due';
+  if (s === 'canceled' || s === 'cancelled' || s === 'expired') return 'canceled';
+  if (s === 'trialing') return 'trialing';
+  return s || '';
+}
+
+function payAmount(p) {
+  const a = p && (p.amount_charged || p.total);
+  if (!a) return null;
+  if (typeof a === 'object' && a.amount != null) return { amount: Number(a.amount), currency: String(a.currency || 'usd').toUpperCase() };
+  if (typeof a === 'number') return { amount: a, currency: 'USD' };
+  return null;
+}
+
+function whopFor(client) {
+  if (!process.env.WHOP_API_KEY) return { connected: false, label: 'Whop not connected' };
+  if (whopCache.error) return { connected: true, label: 'Whop unavailable', error: whopCache.error };
+  const cfg = (matches || []).find((m) => m.key === client.key) || {};
+  const wantEmail = norm(cfg.email);
+  const wantName = norm(cfg.name) || norm(client.name);
+  const member = whopCache.members.find((m) => wantEmail && memberEmail(m) === wantEmail)
+    || whopCache.members.find((m) => wantName && memberName(m) === wantName);
+  if (!member) return { connected: true, matched: false, label: 'No Whop match' };
+  const membership = whopCache.memberships.find((ms) => ms.member_id && ms.member_id === member.id)
+    || whopCache.memberships.find((ms) => ms.user_id && member.user && ms.user_id === member.user.id);
+  const memId = membership && membership.id;
+  const payment = memId ? whopCache.payments.find((p) => (p.membership_id || (p.membership && p.membership.id)) === memId) : null;
+  const money = payAmount(payment);
+  const when = payment ? String(payment.paid_at || payment.created_at || '').slice(0, 10) : '';
+  return {
+    connected: true,
+    matched: true,
+    label: statusLabel(membership && membership.status) || statusLabel(member.most_recent_action) || 'paid',
+    status: statusLabel(membership && membership.status) || statusLabel(member.most_recent_action) || '',
+    lastPaymentDate: when || null,
+    lastPaymentAmount: money ? money.amount : null,
+    currency: money ? money.currency : null,
+    member: memberName(member) || memberEmail(member),
+  };
+}
+
+function lineFor(client) {
+  return packs.filter((p) => packMatches(client, p)).map((p) => packLine(client, p));
+}
+
+function decorate(clients, opts) {
+  const includeWhop = !opts || opts.includeWhop !== false;
+  return (clients || []).map((client) => {
+    const lines = lineFor(client);
+    const next = { ...client, packs: lines, account: accountOf(client) };
+    if (includeWhop) next.whop = whopFor(client);
+    return next;
+  });
+}
+
+function billingFor(keys, opts) {
+  const includeWhop = !!(opts && opts.includeWhop);
+  const wanted = new Set(keys || []);
+  const standIns = [...wanted].map((key) => ({
+    key,
+    kind: 'PPL',
+    name: {
+      bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles', km: 'KM Law', walker: 'Walker PPL', b2b: 'B2B',
+      'sasooness-wa': 'Sasooness Washington', 'sasooness-az': 'Sasooness Arizona',
+    }[key] || key,
+    state: { 'sasooness-wa': 'WA', 'sasooness-az': 'AZ', bryan: 'TX', ruy: 'TX', km: 'PA' }[key] || '',
+  }));
+  const lines = [];
+  const seen = new Set();
+  for (const client of standIns) {
+    for (const line of lineFor(client)) {
+      const id = line.label + '|' + line.purchased + '|' + line.remaining;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (includeWhop) line.whop = whopFor(client);
+      lines.push(line);
+    }
+  }
+  const billing = { loaded: sheetLoaded, lines };
+  if (includeWhop) {
+    billing.whop = !process.env.WHOP_API_KEY
+      ? { connected: false, label: 'Whop not connected' }
+      : (lines.find((l) => l.whop && l.whop.matched) || {}).whop || whopFor(standIns[0] || { key: '', name: '' });
+  }
+  return billing;
+}
+
+module.exports = { noteSheet, renewalOf, dailyPace, decorate, billingFor, refreshWhop, accountOf };

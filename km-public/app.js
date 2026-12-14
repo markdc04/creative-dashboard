@@ -147,6 +147,7 @@
         ...(d.metaDaily || []).map((x) => ({ date: x.date, platform: 'Meta', spend: x.spend })),
       ];
       state.settings = d.settings || state.settings;
+      if (window.LoudrPack) LoudrPack.render(d.billing);
       injectHistorical2025();
       setLive(true);
     } catch (err) {

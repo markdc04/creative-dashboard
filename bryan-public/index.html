@@ -17,6 +17,7 @@
 <script src="/shared/pwa.js" defer></script>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="/shared/sidebar.css">
+<link rel="stylesheet" href="/shared/pack-panel.css">
 <link rel="stylesheet" href="/shared/back-to-top.css">
 </head>
 <body>
@@ -60,6 +61,11 @@
   <div class="filter-bar" id="filter-bar" hidden></div>
 
   <div class="kpi-row" id="kpi-row"></div>
+
+  <div class="panel" id="pack-panel" hidden>
+    <div class="panel-head"><h2 class="panel-title">Pack &amp; billing</h2></div>
+    <div id="pack-body"></div>
+  </div>
 
   <div class="panel" id="deduct-panel">
     <div class="panel-head">
@@ -153,6 +159,7 @@
 
 </div>
 <script src="/shared/client-math.js"></script>
+<script src="/shared/pack-panel.js"></script>
 <script src="app.js"></script>
 <script src="/shared/sidebar.js" data-active="bryan"></script>
 <script src="/shared/back-to-top.js"></script>

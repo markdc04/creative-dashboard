@@ -161,6 +161,7 @@
       state.financials = d.financials || null;
       state.weeks = d.weeks || null;
       if (scope === 'sasooness') buildSasoonessOptions();
+      if (window.LoudrPack) LoudrPack.render(d.billing);
       setLive(true);
     } catch (err) {
       setLive(false);

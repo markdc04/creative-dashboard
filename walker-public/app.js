@@ -300,6 +300,7 @@
   async function fetchTab(tab) {
     const r = await fetch('/walker-api/data?tab=' + tab, { cache: 'no-store' });
     const json = await r.json();
+    if (json.billing && window.LoudrPack) LoudrPack.render(json.billing);
     return json.rows || [];
   }
 

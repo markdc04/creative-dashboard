@@ -725,31 +725,38 @@ const server = http.createServer((req, res) => {
   const clientPreview = !!session && session.role === 'admin' && !!pathScope && effectivePreviewScope === pathScope[1];
   const wantsClientView = !!session && (session.role === 'client' || clientPreview);
 
+  // Pack numbers are the same object the overview uses. Whop is added only for an
+  // admin who is not previewing the client view, so a client login never receives it.
+  function withBilling(data, keys) {
+    const includeWhop = !!(session && session.role === 'admin' && !clientPreview);
+    return Object.assign({}, data, { billing: overview.billingFor(keys, { includeWhop }) });
+  }
+
   if (url.pathname === '/sasooness-api/data') {
     const data = wantsClientView ? clientView.sasoonessClientData(sasooness.getClientSheet()) : sasooness.getData();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(data));
+    res.end(JSON.stringify(withBilling(data, ['sasooness-wa', 'sasooness-az'])));
     return;
   }
 
   if (url.pathname === '/km-api/data') {
     const data = wantsClientView ? clientView.simplifyCases(km.getData().cases) : km.getData();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(data));
+    res.end(JSON.stringify(withBilling(data, ['km'])));
     return;
   }
 
   if (url.pathname === '/bryan-api/data') {
     const data = wantsClientView ? clientView.simplifyLeads(bryan.getData().leads) : bryan.getData();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(data));
+    res.end(JSON.stringify(withBilling(data, ['bryan'])));
     return;
   }
 
   if (url.pathname === '/ruy-api/data') {
     const data = wantsClientView ? clientView.simplifyLeads(ruy.getData().leads, null, { program: false }) : ruy.getData();
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify(data));
+    res.end(JSON.stringify(withBilling(data, ['ruy'])));
     return;
   }
 
@@ -768,7 +775,7 @@ const server = http.createServer((req, res) => {
     // tab's data, and only while someone is actually requesting it.
     walker.ensureTab(tab).catch((err) => console.error('walker ensureTab error:', err.message)).finally(() => {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ tab, rows: walker.getData(tab), updatedAt: walker.getUpdatedAt(tab) }));
+      res.end(JSON.stringify(withBilling({ tab, rows: walker.getData(tab), updatedAt: walker.getUpdatedAt(tab) }, ['walker'])));
     });
     return;
   }

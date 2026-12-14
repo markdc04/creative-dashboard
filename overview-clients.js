@@ -317,6 +317,26 @@ function walkerRow(start, end) {
   });
 }
 
+function addDaysIso(iso, n) {
+  const d = new Date(iso + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function mondayOf(iso) {
+  const dow = new Date(iso + 'T12:00:00Z').getUTCDay();
+  return addDaysIso(iso, dow === 0 ? -6 : 1 - dow);
+}
+function metricSnap(row) {
+  if (!row) return null;
+  const leads = row.leads;
+  const signed = row.signed;
+  return {
+    leads, signed, profit: row.profit,
+    conversion: leads > 0 && signed != null ? signed / leads : null,
+    costPerCase: row.costPerCase == null ? null : row.costPerCase,
+  };
+}
+
 function statusOf(row, band) {
   if (row.error && row.leads == null) return { status: 'grey', statusNote: row.error };
   if (row.unnetted) {
@@ -333,6 +353,12 @@ function statusOf(row, band) {
 function build({ band = 0.15, start = null, end = null, yesterday = null } = {}) {
   const rows = [bryanRow(start, end), ruyRow(start, end), ...sasoonessRows(start, end), kmRow(start, end), walkerRow(start, end), b2bRow(start, end)];
   for (const row of rows) Object.assign(row, statusOf(row, band));
+  const week = yesterday ? { start: mondayOf(yesterday), end: yesterday } : null;
+  const weekRows = week ? [bryanRow(week.start, week.end), ruyRow(week.start, week.end), ...sasoonessRows(week.start, week.end), kmRow(week.start, week.end), walkerRow(week.start, week.end), b2bRow(week.start, week.end)] : [];
+  for (const row of rows) {
+    row.overall = metricSnap(row);
+    row.week = metricSnap(weekRows.find((w) => w.key === row.key));
+  }
   const yRows = yesterday ? [bryanRow(yesterday, yesterday), ruyRow(yesterday, yesterday), ...sasoonessRows(yesterday, yesterday), kmRow(yesterday, yesterday), walkerRow(yesterday, yesterday), b2bRow(yesterday, yesterday)] : [];
   const sum = (list, key) => list.reduce((a, r) => a + (r[key] || 0), 0);
   const priced = rows.filter((r) => r.profit != null);
@@ -352,6 +378,7 @@ function build({ band = 0.15, start = null, end = null, yesterday = null } = {})
     totals: { leads: sum(rows, 'leads'), signed: sum(rows, 'signed'), revenue, profit, margin: revenue > 0 ? profit / revenue : null, hasData: waiting.length === 0 && priced.length > 0, waiting },
     yesterday: { profit: yWaiting.length ? null : yProfit, margin: yRevenue > 0 ? yProfit / yRevenue : null, hasData: yWaiting.length === 0 && yPriced.length > 0, waiting: yWaiting },
     counts, problems, updatedAt: times.length ? Math.min(...times) : null,
+    week,
   };
 }
 

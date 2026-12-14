@@ -722,6 +722,11 @@ async function poll() {
     const [grid, values] = await readSheet();
     const [settingsRows, rawRows, packRows] = values;
     cache = build({ grid, settingsRows, rawRows, packRows });
+    const sheetNotes = [];
+    const parsedPacks = parsePacks(packRows, sheetNotes);
+    billing.noteSheet(parsedPacks, parseSummary(grid, sheetNotes).rows);
+    console.log('overview packs: ' + (parsedPacks.length ? parsedPacks.map((p) => p.client + ' ' + p.packSize + '/' + p.delivered + '/' + p.remaining + ' pace=' + (p.pace || '')).join(' | ') : '(none)'));
+    billing.refreshWhop().catch((err) => console.error('whop refresh:', err.message));
     rawForFreshness = parseRaw(rawRows, []);
     summaryThrough = cache.freshness.summaryThrough;
     lastError = null; lastGoodAt = Date.now(); failingSince = null;
@@ -758,6 +763,7 @@ function start() {
   setInterval(logClientRows, POLL_MS);
 }
 const clientMetrics = require('./overview-clients');
+const billing = require('./billing');
 function pacificYesterday(nowMs) {
   const p = pacificParts(new Date(nowMs));
   return addDaysIso(p.date, -1);
@@ -768,6 +774,7 @@ function getData() {
   let view;
   try { view = clientMetrics.build({ band, yesterday: pacificYesterday(now) }); }
   catch (err) { view = { clients: [], totals: {}, yesterday: {}, counts: {}, problems: [{ name: 'Overview', error: err.message }], updatedAt: null }; }
+  view.clients = billing.decorate(view.clients, { includeWhop: true });
   const mins = view.updatedAt ? Math.max(0, Math.round((now - view.updatedAt) / 60000)) : null;
   return {
     generatedAt: new Date(now).toISOString(),
@@ -776,6 +783,7 @@ function getData() {
     clients: view.clients,
     totals: view.totals,
     yesterday: view.yesterday,
+    week: view.week || null,
     counts: view.counts,
     problems: view.problems,
     updatedAt: view.updatedAt,
@@ -784,4 +792,4 @@ function getData() {
     loading: !cache && !view.clients.length && !lastError,
   };
 }
-module.exports = { start, poll, getData, build, freshness, colourName, _internal: { parseSummary, parseSettings, parseRaw, parsePacks } };
+module.exports = { start, poll, getData, build, freshness, colourName, billingFor: billing.billingFor, _internal: { parseSummary, parseSettings, parseRaw, parsePacks } };

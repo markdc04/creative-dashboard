@@ -72,6 +72,7 @@
     rows: { 'ca-nw': [], nw: [], ca: [], 'live-agency': [], 'media-spend': [], 'agency-leads': [], 'google-ad-spent': [] },
     leadDetail: [],
     loadedSections: new Set(),
+    billing: null,
   };
 
   // ---- known duplicate ad-spend corrections (replicated from the source spreadsheet's own
@@ -300,7 +301,8 @@
   async function fetchTab(tab) {
     const r = await fetch('/walker-api/data?tab=' + tab, { cache: 'no-store' });
     const json = await r.json();
-    if (json.billing && window.LoudrPack) LoudrPack.render(json.billing);
+    if (json.billing) state.billing = json.billing;
+    if (window.LoudrPack) LoudrPack.render(state.billing, { side: state.section === 'agency' ? 'walker-agency' : 'walker' });
     return json.rows || [];
   }
 
@@ -464,6 +466,7 @@
   // ---- section switching ----
   async function showSection(name) {
     state.section = name;
+    if (window.LoudrPack) LoudrPack.render(state.billing, { side: name === 'agency' ? 'walker-agency' : 'walker' });
     document.querySelectorAll('#walker-tabs .segment-tab').forEach((b) => b.classList.toggle('is-active', b.dataset.section === name));
     document.querySelectorAll('.walker-section').forEach((s) => s.classList.toggle('is-active', s.id === 'section-' + name));
     if (!state.loadedSections.has(name)) {

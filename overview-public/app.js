@@ -138,9 +138,11 @@
           : '';
         const packs = c.packs || [];
         const packInner = !packs.length
-          ? dash('No pack on the tracker')
-          : packs.map((p) => shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + shown(p.remaining)).join('<br>');
-        const renew = packs.some((p) => p.renewal)
+          ? dash(c.kind === 'PPL' ? 'No pack on the tracker' : 'Agency, not a lead pack')
+          : packs.map((p) => shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + (p.over > 0 ? p.over + ' over' : shown(p.remaining))).join('<br>');
+        const renew = packs.some((p) => p.complete)
+          ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal || p.complete).map((p) => p.renewalWhy).join('; ')) + '">Due</span>'
+          : packs.some((p) => p.renewal)
           ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.renewal).map((p) => p.renewalWhy).join('; ')) + '">Approaching</span>'
           : dash('');
         const whop = !c.whop ? dash('')

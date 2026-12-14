@@ -3,6 +3,18 @@
 // half is filled only when WHOP_API_KEY is set, and the key never leaves the server.
 const https = require('https');
 const matches = require('./whop-clients');
+const ruy = require('./ruy');
+const bryan = require('./bryan');
+const sasooness = require('./sasooness');
+const { programOfLead } = require('./sasooness-public/program');
+
+// Same invoice rules the client pages already use. Delivered is never read from the
+// tracker: those cells go stale. Pack size is the page's own target, or the tracker
+// when the page has no target of its own (Bryan).
+const RUY_PACK = 50;
+const BRYAN_PACK_FROM = '2026-11-16';
+const WA_PACK = 50;
+const WA_PACK_FROM = '2026-09-21';
 
 const WHOP_TTL_MS = 10 * 60 * 1000;
 let packs = [];
@@ -59,11 +71,14 @@ function clientNeedles(client) {
   return new Set([name, norm(key), ...(extra[key] || [])].filter(Boolean));
 }
 
+// A pack is a prepaid lead block. It needs a size and a delivered count. A blank
+// delivered cell must not be treated as zero, or remaining comes out equal to the
+// size (KM's 193). Agency rows are not packs.
 function packHasNumbers(pack) {
-  return pack.packSize != null || pack.delivered != null || pack.remaining != null;
+  return !!(pack && pack.packSize != null && pack.delivered != null);
 }
 function packMatches(client, pack) {
-  if (!pack || !packHasNumbers(pack)) return false;
+  if (!packHasNumbers(pack) || client.kind !== 'PPL') return false;
   const pc = norm(pack.client);
   const state = norm(pack.state);
   const needles = clientNeedles(client);
@@ -216,8 +231,65 @@ function whopFor(client) {
   };
 }
 
+function sheetSize(client) {
+  const hit = packs.find((p) => p.packSize != null && nameAndState(client, p));
+  return hit ? hit.packSize : null;
+}
+function nameAndState(client, pack) {
+  const pc = norm(pack.client);
+  const state = norm(pack.state);
+  const needles = clientNeedles(client);
+  const nameHit = needles.has(pc) || [...needles].some((n) => n && (pc === n || pc.startsWith(n + ' ') || n.startsWith(pc + ' ')));
+  if (!nameHit) return false;
+  if (client.key === 'sasooness-wa') return state === 'wa' || state === 'washington' || /\bwa\b|washington/.test(pc);
+  if (client.key === 'sasooness-az') return state === 'az' || state === 'arizona' || /\baz\b|arizona/.test(pc);
+  if (client.state && state && state !== norm(client.state) && state !== norm(client.stateLabel)) return false;
+  return true;
+}
+function compose(client, purchased, delivered, extra) {
+  if (purchased == null || delivered == null) return [];
+  const gap = purchased - delivered;
+  const over = gap < 0 ? -gap : 0;
+  const extraNote = extra || {};
+  return [{
+    key: client.key,
+    label: extraNote.label || client.name,
+    purchased,
+    delivered,
+    remaining: gap > 0 ? gap : 0,
+    over,
+    complete: gap <= 0,
+    renewal: gap <= 14,
+    renewalWhy: gap < 0 ? over + ' over the ' + purchased + ' paid for' : gap === 0 ? 'Pack complete' : gap + (gap === 1 ? ' lead remaining' : ' leads remaining'),
+    pace: extraNote.pace || '',
+  }];
+}
 function lineFor(client) {
-  return packs.filter((p) => packMatches(client, p)).map((p) => packLine(client, p));
+  if (client.kind !== 'PPL') return [];
+  if (client.key === 'ruy') {
+    const data = ruy.getData();
+    if (!data.updatedAt) return [];
+    return compose(client, RUY_PACK, (data.leads || []).length, { label: 'Prepaid pack' });
+  }
+  if (client.key === 'bryan') {
+    const data = bryan.getData();
+    if (!data.updatedAt) return [];
+    const size = sheetSize(client);
+    if (size == null) return [];
+    const delivered = (data.leads || []).filter((l) => l.createdDate >= BRYAN_PACK_FROM).length;
+    return compose(client, size, delivered, { label: 'From Nov 16' });
+  }
+  if (client.key === 'sasooness-wa') {
+    const data = sasooness.getData();
+    if (!data.updatedAt) return [];
+    const leads = (data.leads || []).filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= WA_PACK_FROM)
+      .sort((a, b) => String(a.createdDate).localeCompare(String(b.createdDate)));
+    const n = leads.length;
+    const invoiceNumber = n === 0 ? 1 : (n % WA_PACK === 0 ? n / WA_PACK : Math.floor(n / WA_PACK) + 1);
+    const delivered = n === 0 ? 0 : (n % WA_PACK === 0 ? WA_PACK : n % WA_PACK);
+    return compose(client, WA_PACK, delivered, { label: 'Invoice ' + invoiceNumber });
+  }
+  return [];
 }
 
 function decorate(clients, opts) {
@@ -235,7 +307,7 @@ function billingFor(keys, opts) {
   const wanted = new Set(keys || []);
   const standIns = [...wanted].map((key) => ({
     key,
-    kind: 'PPL',
+    kind: (key === 'km' || key === 'sasooness-az' || key === 'b2b') ? 'Agency' : 'PPL',
     name: {
       bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles', km: 'KM Law', walker: 'Walker PPL', b2b: 'B2B',
       'sasooness-wa': 'Sasooness Washington', 'sasooness-az': 'Sasooness Arizona',

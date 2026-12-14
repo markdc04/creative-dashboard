@@ -16,7 +16,7 @@
     document.getElementById('logout-link').hidden = true;
   }
 
-  const state = { leads: [], financials: null, search: '', range: { key: 'all', start: null, end: null }, program: null, view: 'leads' };
+  const state = { leads: [], financials: null, billing: null, search: '', range: { key: 'all', start: null, end: null }, program: null, view: 'leads' };
   const PROGRAMS = [
     { key: 'agency', label: 'Agency' },
     { key: 'ppl', label: 'Pay Per Lead' },
@@ -161,7 +161,7 @@
       state.financials = d.financials || null;
       state.weeks = d.weeks || null;
       if (scope === 'sasooness') buildSasoonessOptions();
-      if (window.LoudrPack) LoudrPack.render(d.billing);
+      state.billing = d.billing || null;
       setLive(true);
     } catch (err) {
       setLive(false);
@@ -219,6 +219,10 @@
   }
 
   function render() {
+    if (window.LoudrPack) {
+      const side = scope === 'sasooness' ? (state.program === 'ppl' ? 'sasooness-wa' : 'sasooness-az') : null;
+      LoudrPack.render(state.billing, side ? { side } : undefined);
+    }
     $('#client-title').textContent = TITLES[scope] || 'Your Dashboard';
     $('#range-label').textContent = rangeLabel();
     renderSegmentTabs();

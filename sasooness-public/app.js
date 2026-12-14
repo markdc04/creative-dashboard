@@ -384,6 +384,7 @@
     range: { key: 'all', start: null, end: null },
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
     // tile and chart then re-computes from the leads and spend that match.
+    billing: null,
     filters: { status: null, campaign: null, program: 'agency', platform: null, reason: null, replaceReason: null },
     deductCampaign: '',
     topStatuses: [],
@@ -521,7 +522,7 @@
       state.walker = d.walker || state.walker;
       state.wagencyDaily = d.wagencyDaily || [];
       state.warnings = (d.settings && d.settings.warnings) || [];
-      if (window.LoudrPack) LoudrPack.render(d.billing);
+      state.billing = d.billing || null;
       setLive(true);
     } catch (err) {
       setLive(false);
@@ -1911,7 +1912,14 @@
     }).join('');
   }
 
+  function renderPack() {
+    if (!window.LoudrPack) return;
+    const side = state.filters.program === 'ppl' ? 'sasooness-wa' : 'sasooness-az';
+    LoudrPack.render(state.billing, { side });
+  }
+
   function render() {
+    renderPack();
     const warn = $('#tracker-warning');
     if (warn) {
       const text = (state.warnings || []).join(' ');

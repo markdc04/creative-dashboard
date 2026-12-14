@@ -15,10 +15,11 @@
     if (!w) return '';
     if (!w.connected) return 'Whop not connected';
     if (w.label === 'Whop unavailable') return 'Whop unavailable';
-    if (!w.matched) return 'No Whop match';
+    if (!w.matched) return w.label || 'No Whop match';
     const when = w.lastPaymentDate ? ' · last payment ' + w.lastPaymentDate : '';
     const amt = w.lastPaymentAmount != null ? ' · ' + money(w.lastPaymentAmount, w.currency) : '';
-    return (w.status || w.label || '—') + when + amt;
+    const synced = w.syncedAt ? ' · Last synced ' + w.syncedAt : '';
+    return (w.status || w.label || '—') + when + amt + synced;
   }
   function render(billing, opts) {
     const panel = document.getElementById('pack-panel');

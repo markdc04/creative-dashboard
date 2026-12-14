@@ -2,6 +2,7 @@
 // CLICKUP_API_TOKEN the section says ClickUp is not connected, and the pack
 // panel keeps its existing rules.
 const https = require('https');
+const dealSheets = require('./deal-sheets');
 
 const CLIENTS = {
   bryan: { terms: '1gaakyhhck0', onboarding: '868ghywz7' },
@@ -176,10 +177,15 @@ async function refresh() {
 }
 
 function forKeys(keys) {
-  if (!process.env.CLICKUP_API_TOKEN) return { connected: false, label: 'ClickUp not connected' };
-  if (!cache.at) return { connected: true, loading: true, clients: [] };
-  const list = (keys || []).map((key) => cache.byKey[key]).filter(Boolean);
-  return { connected: true, clients: list, error: cache.error || null };
+  const fromSheet = dealSheets.detailsForKeys(keys);
+  if (fromSheet.length) return { connected: true, source: 'sheet', clients: fromSheet };
+  if (process.env.CLICKUP_API_TOKEN) {
+    if (!cache.at) return { connected: true, loading: true, clients: [] };
+    const list = (keys || []).map((key) => cache.byKey[key]).filter(Boolean);
+    return { connected: true, source: 'clickup', clients: list, error: cache.error || null };
+  }
+  if (dealSheets.detailsReady()) return { connected: true, source: 'sheet', clients: [], empty: true };
+  return { connected: false, label: 'ClickUp not connected' };
 }
 
 module.exports = { CLIENTS, parseCurrentTerms, refresh, forKeys };

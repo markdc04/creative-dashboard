@@ -10,6 +10,7 @@ const { programOfLead } = require('./sasooness-public/program');
 const { exclusionOf } = require('./sasooness-public/replacements');
 const packConfig = require('./shared/pack-config');
 const clientDetails = require('./client-details');
+const dealSheets = require('./deal-sheets');
 
 const WHOP_TTL_MS = 10 * 60 * 1000;
 let packs = [];
@@ -200,7 +201,12 @@ function payAmount(p) {
 }
 
 function whopFor(client) {
-  if (!process.env.WHOP_API_KEY) return { connected: false, label: 'Whop not connected' };
+  const fromSheet = dealSheets.whopForKey(client && client.key);
+  if (fromSheet) return fromSheet;
+  if (!process.env.WHOP_API_KEY) {
+    if (dealSheets.whopReady()) return { connected: true, matched: false, source: 'sheet', label: 'No Whop row yet' };
+    return { connected: false, label: 'Whop not connected' };
+  }
   if (whopCache.error) return { connected: true, label: 'Whop unavailable', error: whopCache.error };
   const cfg = (matches || []).find((m) => m.key === client.key) || {};
   const wantEmail = norm(cfg.email);
@@ -329,6 +335,7 @@ function lineFor(client) {
     current.history = done.map((d) => d.label + ' completed at ' + d.purchased).join('. ');
     const terms = termFields('ruy');
     if (terms && terms.pricePerLead) current.pricePerLead = terms.pricePerLead;
+    if (terms && terms.renewalNote) { current.renewalNote = terms.renewalNote; current.renewal = false; }
     return [current];
   }
   if (client.key === 'bryan') {
@@ -341,7 +348,7 @@ function lineFor(client) {
     const delivered = (data.leads || []).filter((l) => l.createdDate >= from).length;
     return compose(client, size, delivered, {
       label: 'From Nov 16',
-      renewalNote: packConfig.bryan.renewalNote,
+      renewalNote: (terms && terms.renewalNote) || packConfig.bryan.renewalNote,
       pricePerLead: terms && terms.pricePerLead,
     });
   }
@@ -394,9 +401,8 @@ function billingFor(keys, opts) {
   }
   const billing = { loaded: sheetLoaded, lines };
   if (includeWhop) {
-    billing.whop = !process.env.WHOP_API_KEY
-      ? { connected: false, label: 'Whop not connected' }
-      : (lines.find((l) => l.whop && l.whop.matched) || {}).whop || whopFor(standIns[0] || { key: '', name: '' });
+    billing.whop = (lines.find((l) => l.whop && (l.whop.matched || l.whop.source === 'sheet')) || {}).whop
+      || whopFor(standIns[0] || { key: '', name: '' });
   }
   return billing;
 }

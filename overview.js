@@ -728,6 +728,7 @@ async function poll() {
     console.log('overview packs: ' + (parsedPacks.length ? parsedPacks.map((p) => p.client + ' ' + p.packSize + '/' + p.delivered + '/' + p.remaining + ' pace=' + (p.pace || '')).join(' | ') : '(none)'));
     billing.refreshWhop().catch((err) => console.error('whop refresh:', err.message));
     clientDetails.refresh().catch((err) => console.error('clickup refresh:', err.message));
+    dealSheets.refresh().catch((err) => console.error('deal sheet refresh:', err.message));
     rawForFreshness = parseRaw(rawRows, []);
     summaryThrough = cache.freshness.summaryThrough;
     lastError = null; lastGoodAt = Date.now(); failingSince = null;
@@ -766,6 +767,7 @@ function start() {
 const clientMetrics = require('./overview-clients');
 const billing = require('./billing');
 const clientDetails = require('./client-details');
+const dealSheets = require('./deal-sheets');
 function pacificYesterday(nowMs) {
   const p = pacificParts(new Date(nowMs));
   return addDaysIso(p.date, -1);

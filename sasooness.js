@@ -940,4 +940,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, WA_CUTOFF, WA_LEADS_TAB };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, WA_CUTOFF, WA_LEADS_TAB };

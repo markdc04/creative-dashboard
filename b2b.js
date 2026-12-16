@@ -153,4 +153,4 @@ function getData() {
   };
 }
 
-module.exports = { pollAll, getData };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), getData };

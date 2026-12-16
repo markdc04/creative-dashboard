@@ -309,4 +309,4 @@ function getData() {
   return { cases, leadsDaily: cache.leadsDaily, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };

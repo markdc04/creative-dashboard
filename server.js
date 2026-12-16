@@ -17,6 +17,7 @@ const b2b = require('./b2b');
 const clientView = require('./client-view');
 const layoutStore = require('./layout-store');
 const walker = require('./walker');
+const { singleFlight, schedulePoll } = require('./poll-schedule');
 
 const DOC_ID = '1YkpQh4hR96iMtvd_bvtrT0fN0zCaLQNKl3pa6Tix8BA';
 
@@ -94,6 +95,18 @@ function fnv1a(str) {
   for (let i = 0; i < str.length; i++) {
     h ^= str.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16);
+}
+// Same FNV-1a as fnv1a(parts.join('')), without building that joined string.
+function fnv1aParts(parts) {
+  let h = 0x811c9dc5;
+  for (let p = 0; p < parts.length; p++) {
+    const str = parts[p];
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
   }
   return (h >>> 0).toString(16);
 }
@@ -340,7 +353,13 @@ async function pollAll() {
     // Include a fingerprint of the metadata fields too — spend/revenue totals alone don't
     // change when someone only fills in Hook Type/Actor/Writer/Editor/Date Uploaded, so a
     // hash based on money alone would never notice a metadata-only edit and go stale forever.
-    const metaFingerprint = fnv1a(rows.map((r) => r.fileName + '|' + r.displayName + '|' + r.hookType + '|' + r.actor + '|' + r.writer + '|' + r.editor + '|' + r.dateUploaded + '|' + r.leadsAllTime + '|' + r.qmvaAllTime).join('~'));
+    const metaParts = [];
+    for (let i = 0; i < rows.length; i++) {
+      if (i) metaParts.push('~');
+      const r = rows[i];
+      metaParts.push(r.fileName + '|' + r.displayName + '|' + r.hookType + '|' + r.actor + '|' + r.writer + '|' + r.editor + '|' + r.dateUploaded + '|' + r.leadsAllTime + '|' + r.qmvaAllTime);
+    }
+    const metaFingerprint = fnv1aParts(metaParts);
     const hash = rows.length + ':' + rows.reduce((a, r) => a + r.spend + r.revenue, 0).toFixed(2) + ':' + metaFingerprint;
     if (cache.rows.length > 20 && rows.length < cache.rows.length * 0.5) {
       console.warn(`[${new Date().toISOString()}] ignoring suspiciously short fetch (${rows.length} rows vs cached ${cache.rows.length})`);
@@ -362,9 +381,16 @@ async function pollAll() {
   }
 }
 
+function dropClient(res) {
+  clients = clients.filter((c) => c !== res);
+}
 function broadcast() {
   const payload = `event: update\ndata: ${JSON.stringify({ updatedAt: cache.updatedAt })}\n\n`;
-  clients.forEach((res) => res.write(payload));
+  for (const res of clients.slice()) {
+    if (res.writableEnded || res.destroyed) { dropClient(res); continue; }
+    try { res.write(payload); }
+    catch (err) { dropClient(res); }
+  }
 }
 
 const MIME = {
@@ -398,6 +424,10 @@ async function fetchViewCount(ytId) {
     console.warn(`[${new Date().toISOString()}] view count lookup failed for ${ytId} — page length ${html.length}, has videoDetails: ${idx !== -1}`);
   }
   viewCountCache.set(ytId, { views, at: Date.now() });
+  if (viewCountCache.size > 400) {
+    const oldest = viewCountCache.keys().next().value;
+    if (oldest != null) viewCountCache.delete(oldest);
+  }
   return views;
 }
 
@@ -685,7 +715,7 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/api/refresh' && req.method === 'POST') {
-    pollAll().finally(() => {
+    runLeaderboardPoll().finally(() => {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
       res.end(JSON.stringify({ rows: cache.rows, updatedAt: cache.updatedAt }));
     });
@@ -701,7 +731,10 @@ const server = http.createServer((req, res) => {
     });
     res.write('\n');
     clients.push(res);
-    req.on('close', () => { clients = clients.filter((c) => c !== res); });
+    const drop = () => dropClient(res);
+    req.on('close', drop);
+    res.on('close', drop);
+    res.on('error', drop);
     return;
   }
 
@@ -856,9 +889,10 @@ const server = http.createServer((req, res) => {
   });
 });
 
-pollAll();
-setInterval(pollAll, POLL_MS);
-overview.start();
+// Each poll is single-flight, and schedulePoll waits until that run finishes before
+// arming the next one. Start times are staggered so boot does not open every sheet at once.
+// The shared limiter (see poll-schedule.js) keeps at most two of these in flight.
+const runLeaderboardPoll = singleFlight(pollAll);
 async function pollSasoonessAndSync() {
   // Must await pollAll() before reading getData() — otherwise the sheet sync reads whatever was
   // cached before this poll (empty, on the very first call after a fresh deploy).
@@ -867,19 +901,16 @@ async function pollSasoonessAndSync() {
   // Google Sheets write quota wouldn't tolerate a write this often.
   syncSasoonessSheet(sasooness.getData()).catch(() => {});
 }
-pollSasoonessAndSync();
-setInterval(pollSasoonessAndSync, POLL_MS);
-km.pollAll();
-setInterval(km.pollAll, POLL_MS);
-bryan.pollAll();
-setInterval(bryan.pollAll, POLL_MS);
-ruy.pollAll();
-setInterval(ruy.pollAll, POLL_MS);
-b2b.pollAll();
-setInterval(b2b.pollAll, POLL_MS);
+schedulePoll(runLeaderboardPoll, POLL_MS, 0);
+overview.start();
+schedulePoll(pollSasoonessAndSync, POLL_MS, 10 * 1000);
+schedulePoll(() => km.pollAll(), POLL_MS, 20 * 1000);
+schedulePoll(() => bryan.pollAll(), POLL_MS, 30 * 1000);
+schedulePoll(() => ruy.pollAll(), POLL_MS, 40 * 1000);
+schedulePoll(() => b2b.pollAll(), POLL_MS, 50 * 1000);
 // Bryan / Ruy / KM / B2B "View in Spreadsheet" exports — each one rewrites itself at most every
 // 5 minutes (throttled inside), and waits until its dashboard's first poll (and spend) has landed.
-setInterval(() => { syncClientSheets().catch(() => {}); }, POLL_MS);
+schedulePoll(() => syncClientSheets(), POLL_MS, 60 * 1000);
 // Walker is NOT polled on a background timer, unlike every dashboard above — its combined tabs
 // (tens of thousands of rows each, held across a dozen-plus caches at once) pushed this process
 // past its 512MB heap limit and crash-looped the whole shared server when it ran continuously in

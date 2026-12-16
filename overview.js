@@ -696,7 +696,7 @@ function build({ grid, settingsRows, rawRows, packRows }, nowMs = Date.now()) {
 const round2 = (n) => Math.round(n * 100) / 100;
 
 // --- polling ---------------------------------------------------------------------------------
-let cache = null, lastError = null, polling = false, rawForFreshness = [], summaryThrough = '';
+let cache = null, lastError = null;
 let lastGoodAt = null, failingSince = null;
 // A dropped connection to Google (TLS reset, socket hang-up, timeout) is usually gone a second
 // later, so a read is retried up to 3 times before the poll counts as failed.
@@ -715,37 +715,37 @@ async function readSheet() {
     }
   }
 }
-async function poll() {
-  if (polling) return;
-  polling = true;
-  try {
-    const [grid, values] = await readSheet();
-    const [settingsRows, rawRows, packRows] = values;
-    cache = build({ grid, settingsRows, rawRows, packRows });
-    const sheetNotes = [];
-    const parsedPacks = parsePacks(packRows, sheetNotes);
-    billing.noteSheet(parsedPacks, parseSummary(grid, sheetNotes).rows);
-    console.log('overview packs: ' + (parsedPacks.length ? parsedPacks.map((p) => p.client + ' ' + p.packSize + '/' + p.delivered + '/' + p.remaining + ' pace=' + (p.pace || '')).join(' | ') : '(none)'));
-    billing.refreshWhop().catch((err) => console.error('whop refresh:', err.message));
-    clientDetails.refresh().catch((err) => console.error('clickup refresh:', err.message));
-    dealSheets.refresh().catch((err) => console.error('deal sheet refresh:', err.message));
-    rawForFreshness = parseRaw(rawRows, []);
-    summaryThrough = cache.freshness.summaryThrough;
-    lastError = null; lastGoodAt = Date.now(); failingSince = null;
-  } catch (err) {
+async function pollOnce() {
+  const [grid, values] = await readSheet();
+  const [settingsRows, rawRows, packRows] = values;
+  cache = build({ grid, settingsRows, rawRows, packRows });
+  const sheetNotes = [];
+  const parsedPacks = parsePacks(packRows, sheetNotes);
+  billing.noteSheet(parsedPacks, parseSummary(grid, sheetNotes).rows);
+  console.log('overview packs: ' + (parsedPacks.length ? parsedPacks.map((p) => p.client + ' ' + p.packSize + '/' + p.delivered + '/' + p.remaining + ' pace=' + (p.pace || '')).join(' | ') : '(none)'));
+  await Promise.all([
+    billing.refreshWhop().catch((err) => console.error('whop refresh:', err.message)),
+    clientDetails.refresh().catch((err) => console.error('clickup refresh:', err.message)),
+    dealSheets.refresh().catch((err) => console.error('deal sheet refresh:', err.message)),
+  ]);
+  lastError = null; lastGoodAt = Date.now(); failingSince = null;
+}
+let pollPromise = null;
+function poll() {
+  if (pollPromise) return pollPromise;
+  pollPromise = pollOnce().catch((err) => {
     lastError = err.message;
     if (!failingSince) failingSince = Date.now();
     console.error('overview poll error:', err.message);
-  } finally {
-    polling = false;
-  }
+  }).finally(() => { pollPromise = null; });
+  return pollPromise;
 }
 const walkerApi = require('./walker');
 function refreshWalker() {
   // The Walker page loads on demand so it doesn't sit in memory all the time. The overview
   // asks for the Global PPL rows on its own 5-minute cycle; ensureTab itself won't recompute
   // more often than every 15 minutes.
-  walkerApi.ensureTab('ca-nw').catch((err) => console.error('overview walker refresh:', err.message));
+  return walkerApi.ensureTab('ca-nw').catch((err) => console.error('overview walker refresh:', err.message));
 }
 function logClientRows() {
   try {
@@ -757,12 +757,11 @@ function logClientRows() {
   }
 }
 function start() {
-  poll();
-  setInterval(poll, POLL_MS);
-  refreshWalker();
-  setInterval(refreshWalker, POLL_MS);
-  setTimeout(logClientRows, 75 * 1000);
-  setInterval(logClientRows, POLL_MS);
+  const { schedulePoll } = require('./poll-schedule');
+  // Staggered from the leaderboard poll, and each one waits until it finishes before the next.
+  schedulePoll(poll, POLL_MS, 5 * 1000);
+  schedulePoll(refreshWalker, POLL_MS, 15 * 1000);
+  schedulePoll(() => { logClientRows(); }, POLL_MS, 75 * 1000);
 }
 const clientMetrics = require('./overview-clients');
 const billing = require('./billing');

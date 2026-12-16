@@ -232,4 +232,4 @@ function getData() {
 // out of the shared campaign's daily lead count too.
 function getTestKeys() { return cache.testKeys; }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getMatchedCounts, getTestKeys };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getMatchedCounts, getTestKeys };

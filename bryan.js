@@ -274,4 +274,4 @@ function getData() {
   };
 }
 
-module.exports = { pollAll, updateGoogleSpend, getData, getMatchedCounts };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getMatchedCounts };

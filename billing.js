@@ -279,31 +279,36 @@ function waFlag(l) {
   };
 }
 function waInvoices(leads) {
-  const size = packConfig.sasoonessWa.size;
   const sorted = leads.filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= packConfig.sasoonessWa.from)
     .sort((a, b) => String(a.createdDate).localeCompare(String(b.createdDate)));
+  const chunks = packConfig.chunkSasoonessWa(sorted);
   const rows = [];
-  for (let i = 0; i < sorted.length; i += size) {
-    const chunk = sorted.slice(i, i + size);
+  let offset = 0;
+  for (const chunk of chunks) {
     let owed = 0, outOfState = 0, invalidPhone = 0;
-    for (const l of chunk) {
+    for (const l of chunk.leads) {
       const f = waFlag(l);
       if (f.flagged) owed++;
       if (f.outOfState) outOfState++;
       if (f.invalidPhone) invalidPhone++;
     }
-    // Leads that arrived after this invoice's 50 fill its replacement obligation,
-    // up to the number the To Replace tile owes. Nothing has arrived after the open invoice.
-    const after = sorted.length - (i + chunk.length);
+    // Leads past this invoice's capacity fill its own replacement obligation, up to
+    // the number owed. Invoice 3's capacity is 66 (50 billable + 16 replacements
+    // owed by invoices 1 and 2), so those leads stay in invoice 3. They are not
+    // also counted as a later invoice.
+    const after = sorted.length - (offset + chunk.leads.length);
     const delivered = Math.min(owed, after);
     rows.push({
-      n: rows.length + 1,
-      purchased: size,
-      leads: chunk.length,
+      n: chunk.invoiceNumber,
+      purchased: chunk.capacity,
+      billableTarget: chunk.billableTarget,
+      capacity: chunk.capacity,
+      leads: chunk.leads.length,
       owed, delivered, still: Math.max(0, owed - delivered),
       outOfState, invalidPhone,
-      open: i + size >= sorted.length,
+      open: offset + chunk.capacity >= sorted.length,
     });
+    offset += chunk.capacity;
   }
   return rows;
 }
@@ -359,6 +364,9 @@ function lineFor(client) {
     const open = invoices[invoices.length - 1];
     if (!open) return [];
     const line = compose(client, open.purchased, open.leads, { label: 'Invoice ' + open.n })[0];
+    if (open.capacity > open.billableTarget) {
+      line.history = open.billableTarget + ' billable · ' + (open.capacity - open.billableTarget) + ' replacement slots owed by invoices 1 and 2';
+    }
     line.replacements = invoices;
     line.replacement = { owed: open.owed, delivered: open.delivered, still: open.still, outOfState: open.outOfState, invalidPhone: open.invalidPhone };
     return [line];
@@ -407,4 +415,4 @@ function billingFor(keys, opts) {
   return billing;
 }
 
-module.exports = { noteSheet, renewalOf, dailyPace, decorate, billingFor, refreshWhop, accountOf };
+module.exports = { noteSheet, renewalOf, dailyPace, decorate, billingFor, refreshWhop, accountOf, waInvoices };

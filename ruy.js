@@ -7,6 +7,9 @@
 //
 // Ruy's own sheet: Date, Name, Email, Phone, Lead Status, Notes. Rows marked TEST (in Notes, Lead
 // Status or the name) are test submissions and aren't counted anywhere.
+//
+// This module does not slice leads into a pack. The current cycle starts Dec 8, 2026 and has no
+// lead cap; signed-case progress (7) and the $25,000 order live in shared/pack-config.js.
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, toISODate, phone10 } = require('./csv-utils');
 

@@ -186,43 +186,60 @@ function bryanSheets(data) {
 }
 
 // ---------- Ruy ----------
-const RUY = { price: 500, prepaid: 25000, target: 50 };
-function ruyMetrics(leads, walker) {
+const packConfig = require('./shared/pack-config');
+function monthRange(k) {
+  if (k === 'all') return { start: null, end: null };
+  const endD = new Date(Number(k.slice(0, 4)), Number(k.slice(5, 7)), 0);
+  return { start: k + '-01', end: k + '-' + String(endD.getDate()).padStart(2, '0') };
+}
+function ruyMetrics(leads, walker, allLeads, range) {
   const total = leads.length;
   const signed = leads.filter((l) => l.status === 'Signed').length;
   const rejected = leads.filter((l) => l.status === 'Rejected').length;
   const spend = sharedDeduction(leads, walker);
-  const revenue = Math.min(total, RUY.target) * RUY.price;
-  return { total, signed, rejected, spend, revenue, profit: revenue - spend };
+  const figures = packConfig.ruyFigures(allLeads, range);
+  const revenue = figures.revenue;
+  const profit = revenue == null ? null : revenue - spend;
+  return { total, signed, rejected, spend, revenue, profit, figures };
 }
 function ruySheets(data) {
   const leads = data.leads || [];
   const byMonth = (k) => leads.filter((l) => l.createdDate.slice(0, 7) === k);
-  const budgetLeft = Math.max(0, RUY.prepaid - Math.min(leads.length, RUY.target) * RUY.price);
-  const cols = (m) => [
+  const contract = packConfig.ruyFigures(leads, { start: null, end: null });
+  const moneyOrDash = (n) => n == null || !isFinite(n) ? dash : money(n);
+  const cols = (m, period) => [
     ['Total Leads', m.total],
-    ['Signed Cases', m.signed],
+    ['Signed Cases', period === 'all' ? (contract.cycleSigned + ' / ' + contract.signedGoal) : m.signed],
     ['Conversion Rate', m.total ? pct((m.signed / m.total) * 100) : dash],
     ['Rejected', m.rejected],
     ['Ad Spend', money(m.spend)],
     ['Cost / Lead', m.total && m.spend ? money(m.spend / m.total) : dash],
     ['Cost / Case', m.signed && m.spend ? money(m.spend / m.signed) : dash],
-    ['Revenue', money(m.revenue)],
-    ['Profit', money(m.profit)],
-    ['Client CPC', m.signed ? money(m.revenue / m.signed) : dash],
-    ['Budget Left', money(budgetLeft)],
+    ['Revenue', moneyOrDash(m.revenue)],
+    ['Profit', moneyOrDash(m.profit)],
+    ['Client CPC', contract.cycleSigned ? money(contract.orderAmount / contract.cycleSigned) : dash],
+    ['Budget Left', moneyOrDash(contract.budgetLeft)],
   ];
   const notes = {
-    'Ad Spend': "Ruy's share of the shared Texas campaigns", 'Revenue': '$500 × leads (up to the 50 paid for)', 'Profit': 'revenue − ad spend',
-    'Client CPC': 'what Ruy pays per case · revenue ÷ signed', 'Budget Left': '$25,000 prepaid − $500 × leads delivered (whole contract)', 'Conversion Rate': 'signed ÷ leads',
+    'Ad Spend': "Ruy's share of the shared Texas campaigns",
+    'Revenue': 'Pack 1 is $500 × leads before Dec 8, up to 50. The current cycle is the $25,000 order paid Dec 8, not a per-lead price.',
+    'Profit': 'revenue − ad spend',
+    'Client CPC': '$25,000 order ÷ signed cases since Dec 8',
+    'Budget Left': '$25,000 × signed cases still needed ÷ 7. Leads are not capped.',
+    'Signed Cases': 'All time is signed cases since Dec 8 toward the goal of 7. A month is that month’s signed count.',
+    'Conversion Rate': 'signed ÷ leads',
+    'Total Leads': 'Every lead in the period. The cycle from Dec 8 is not capped at 50.',
   };
   const monthly = leads.length ? monthsBetween(leads.map((l) => l.createdDate).sort()[0].slice(0, 7), monthKeys().thisMonth) : [];
   return {
     title: 'Ruy Mireles Law Firm — Dashboard',
-    overview: overviewRows((k) => cols(ruyMetrics(k === 'all' ? leads : byMonth(k), data.walker)), notes),
+    overview: overviewRows((k) => cols(ruyMetrics(k === 'all' ? leads : byMonth(k), data.walker, leads, monthRange(k)), k), notes),
     monthly: {
       header: ['Month', 'Leads', 'Signed', 'Conversion %', 'Ad Spend', 'Revenue', 'Profit', 'Cost / Case'],
-      rows: monthly.map((k) => { const m = ruyMetrics(byMonth(k), data.walker); return [monthLabel(k), m.total, m.signed, m.total ? r2((m.signed / m.total) * 100) : 0, r2(m.spend), m.revenue, r2(m.profit), m.signed ? r2(m.spend / m.signed) : 0]; }),
+      rows: monthly.map((k) => {
+        const m = ruyMetrics(byMonth(k), data.walker, leads, monthRange(k));
+        return [monthLabel(k), m.total, m.signed, m.total ? r2((m.signed / m.total) * 100) : 0, r2(m.spend), m.revenue == null ? '' : r2(m.revenue), m.profit == null ? '' : r2(m.profit), m.signed ? r2(m.spend / m.signed) : 0];
+      }),
       left: [1, 2], right: [4, 5, 6], money: [4, 5, 6, 7],
     },
     daily: { header: SHARED_DAILY_HEADER('Ruy'), rows: sharedDeductionDays(leads, data.walker), money: [2, 5, 6], total: 6 },

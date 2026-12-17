@@ -79,6 +79,8 @@
 .ov-click { cursor: pointer; }
 .ov-click:hover { text-decoration: underline; text-underline-offset: 3px; }
 .ov-packline { color: var(--text-dim); font-size: 13px; margin-top: 2px; }
+.ov-bar { display: block; height: 6px; margin-top: 6px; background: rgba(255,255,255,.12); border-radius: 99px; overflow: hidden; max-width: 140px; }
+.ov-bar > span { display: block; height: 100%; background: #199e70; }
 
 .ov-legend { margin: 28px 0 12px; max-width: 640px; font-size: 13px; color: var(--text-faint); line-height: 1.5; }
 .ov-notice { margin: 0 0 20px; font-size: 13px; color: var(--text-dim); }

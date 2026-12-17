@@ -137,11 +137,28 @@
           ? td(c.costPerLead == null ? dash('') : money(c.costPerLead)) + td(c.costPerCase == null ? dash('') : money(c.costPerCase)) + td(c.revenue == null ? dash('') : money(c.revenue))
           : '';
         const packs = c.packs || [];
+        const signedPack = (p) => {
+          const goal = Number(p.signedGoal);
+          const signed = Number(p.signed);
+          const hasGoal = isFinite(goal) && goal > 0 && isFinite(signed);
+          const pct = hasGoal ? Math.max(0, Math.min(100, Math.round((signed / goal) * 100))) : null;
+          const bar = pct == null ? '' : '<span class="ov-bar" role="progressbar" aria-valuemin="0" aria-valuemax="' + goal + '" aria-valuenow="' + signed + '"><span style="width:' + pct + '%"></span></span>';
+          const leads = p.leadCount != null && isFinite(Number(p.leadCount)) ? int(p.leadCount) + ' leads · no cap' : 'No lead cap';
+          const left = p.remaining != null && isFinite(Number(p.remaining)) ? (Number(p.remaining) === 0 ? 'Goal reached' : int(p.remaining) + ' still needed') : '';
+          return (hasGoal ? 'Signed cases: ' + int(signed) + ' / ' + int(goal) : 'Signed cases') + bar
+            + '<span class="ov-mini-metric">' + esc([leads, left].filter(Boolean).join(' · ')) + '</span>'
+            + (p.history ? '<span class="ov-mini-metric">' + esc(p.history) + '</span>' : '');
+        };
         const packInner = !packs.length
           ? dash(c.kind === 'PPL' ? 'No pack on the tracker' : 'Agency, not a lead pack')
-          : packs.map((p) => (p.label ? esc(p.label) + ': ' : '') + shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + (p.over > 0 ? p.over + ' over' : shown(p.remaining)) + (p.history ? '<span class="ov-mini-metric">' + esc(p.history) + '</span>' : '')).join('<br>');
+          : packs.map((p) => p.mode === 'signed-cases'
+            ? signedPack(p)
+            : (p.label ? esc(p.label) + ': ' : '') + shown(p.purchased) + ' / ' + shown(p.delivered) + ' / ' + (p.over > 0 ? p.over + ' over' : shown(p.remaining)) + (p.history ? '<span class="ov-mini-metric">' + esc(p.history) + '</span>' : '')).join('<br>');
+        const signedOnly = packs.length > 0 && packs.every((p) => p.mode === 'signed-cases');
         const noted = packs.map((p) => p.renewalNote).filter(Boolean);
-        const renew = noted.length
+        const renew = signedOnly
+          ? (packs.some((p) => p.goalReached) ? '<span class="ov-mini-metric">Goal reached</span>' : dash('No lead cap'))
+          : noted.length
           ? '<span class="ov-mini-metric">' + esc(noted.join(' ')) + '</span>'
           : packs.some((p) => p.complete)
           ? '<span class="ov-renew" title="' + esc(packs.filter((p) => p.complete).map((p) => p.renewalWhy).join('; ')) + '">Due</span>'
@@ -155,7 +172,8 @@
         const account = c.account
           ? esc(c.account.state === 'paused' ? 'Paused' : c.account.state === 'launched' ? 'Launched' : c.account.state) + (c.account.why ? '<span class="ov-mini-metric">' + esc(c.account.why) + '</span>' : '')
           : dash('No launched or paused status on the sheet');
-        const billing = td(packInner, 'Purchased / delivered / remaining') + td(renew) + td(whop) + td(account) + td(convText(c.week)) + td(caseText(c.week)) + td(convText(c.overall)) + td(caseText(c.overall));
+        const packTitle = packs.some((p) => p.mode === 'signed-cases') ? 'Signed cases / goal. Leads are not capped.' : 'Purchased / delivered / remaining';
+        const billing = td(packInner, packTitle) + td(renew) + td(whop) + td(account) + td(convText(c.week)) + td(caseText(c.week)) + td(convText(c.overall)) + td(caseText(c.overall));
         html += '<tr class="ov-row">' + name + dot + leads + signed + moneyCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + marginCell(c, { kind: 'rows', who: c.key, what: 'profit' }) + clientSpendCell(c) + billing + more + '</tr>';
       }
     }
@@ -211,7 +229,7 @@
     renderKpis();
     renderBreakdown();
     renderTable();
-    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Pack figures come from the from_mark_ppl tracker. Renewal approaching means 14 or fewer leads left, or about 7 days left at the pace that tracker states. Whop shows the last payment from the whop_payments tab, or from Whop when WHOP_API_KEY is set. Week is Monday through yesterday. Conversion is signed divided by leads. A dash means that source has no figure. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
+    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Pack figures come from each client dashboard. A signed-case row (Ruy) shows signed cases toward the goal and does not raise a pack-cap warning. Renewal approaching means 14 or fewer leads left, or about 7 days left at the pace that tracker states. Whop shows the last payment from the whop_payments tab, or from Whop when WHOP_API_KEY is set. Week is Monday through yesterday. Conversion is signed divided by leads. A dash means that source has no figure. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
   }
 
   function load(force) {

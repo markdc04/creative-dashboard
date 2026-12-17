@@ -7,6 +7,11 @@
     if (value == null || value === '') return '';
     return '<div class="details-row"><div class="details-label">' + esc(label) + '</div><div>' + value + '</div></div>';
   }
+  function moneyField(n) {
+    const v = Number(n);
+    if (n == null || n === '' || !isFinite(v)) return '';
+    return '$' + v.toLocaleString('en-US');
+  }
   function render(details) {
     const el = document.getElementById('client-details');
     const body = document.getElementById('client-details-body');
@@ -36,12 +41,21 @@
       const f = c.fields || {};
       const o = c.onboarding || {};
       const pages = [o.brandedLanding, o.genericLanding, o.landingPage].filter(Boolean);
+      const blankPack = f.packLeads == null && f.pricePerLead == null && f.cap == null;
+      const uncapped = blankPack && (f.amountPaid != null || f.paidDate || f.signedGoal != null);
+      const goal = f.signedGoal != null && isFinite(Number(f.signedGoal)) && Number(f.signedGoal) > 0
+        ? Number(f.signedGoal)
+        : (uncapped && c.key === 'ruy' && window.LoudrPacks && LoudrPacks.ruy ? LoudrPacks.ruy.signedGoal : null);
+      const paid = moneyField(f.amountPaid);
+      const budget = moneyField(f.cycleBudget);
+      const price = f.pricePerLead != null && isFinite(Number(f.pricePerLead)) ? '$' + Number(f.pricePerLead).toLocaleString('en-US') : '';
       const fields = [
-        row('Package', f.packLeads != null ? esc(f.packLeads + ' leads') : ''),
-        row('Amount paid', f.amountPaid != null ? esc('$' + Number(f.amountPaid).toLocaleString('en-US') + (f.paidDate ? ' on ' + f.paidDate : '')) : ''),
-        row('Cycle budget', f.cycleBudget != null && f.cycleBudget !== f.amountPaid ? esc('$' + Number(f.cycleBudget).toLocaleString('en-US')) : ''),
-        row('Price per lead', f.pricePerLead != null ? esc('$' + f.pricePerLead) : ''),
-        row('Cap', f.cap != null ? esc(f.cap + ' leads' + (f.capPeriod ? ' · ' + f.capPeriod : '')) : ''),
+        row('Package', uncapped ? 'Signed cases · no lead cap' : (f.packLeads != null && isFinite(Number(f.packLeads)) ? esc(f.packLeads + ' leads') : '')),
+        row('Signed-case goal', goal != null ? esc(goal + ' signed cases') : ''),
+        row('Amount paid', paid ? esc(paid + (f.paidDate ? ' on ' + f.paidDate : '')) : ''),
+        row('Cycle budget', budget && f.cycleBudget !== f.amountPaid ? esc(budget) : ''),
+        row('Price per lead', uncapped ? 'Not priced per lead' : (price ? esc(price) : '')),
+        row('Cap', uncapped ? 'None' : (f.cap != null && isFinite(Number(f.cap)) ? esc(f.cap + ' leads' + (f.capPeriod ? ' · ' + f.capPeriod : '')) : '')),
         row('Pace', f.pace || (f.leadsPerMonth || f.leadsPerDay ? ((f.leadsPerMonth ? f.leadsPerMonth + '/month' : '') + (f.leadsPerMonth && f.leadsPerDay ? ', ' : '') + (f.leadsPerDay ? f.leadsPerDay + '/day' : '')) : '')),
         row('State', f.state || (o.states || []).join(', ')),
         row('Campaign start', o.campaignStart),

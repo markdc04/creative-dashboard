@@ -15,6 +15,8 @@
 .details-row { display: grid; grid-template-columns: 160px 1fr; gap: 8px; padding: 6px 0; font-size: 13px; }
 .details-label { color: var(--text-faint); }
 .details-raw { white-space: pre-wrap; font-size: 12px; color: var(--text-dim); max-height: 240px; overflow: auto; }
+.pack-bar { height: 8px; margin-top: 12px; background: var(--border, rgba(255,255,255,.12)); border-radius: 99px; overflow: hidden; max-width: 280px; }
+.pack-bar-fill { height: 100%; background: #199e70; }
 .pack-whop { margin: 8px 0 0; color: var(--text-dim); font-size: 13px; }
 .pack-empty { margin: 0; color: var(--text-faint); font-size: 13px; }
 .ov-renew { color: #d9a441; font-size: 12px; font-weight: 700; margin-top: 2px; }

@@ -125,13 +125,17 @@ function detailRecord(row) {
     lastInvoicePaid: text(row.last_invoice_paid),
   };
   if (fields.cap == null) fields.cap = fields.packLeads;
+  const parsed = Object.values(fields).some((v) => v != null) || !!text(row.current_terms_raw);
+  // All three blank: do not invent a pack size or a price. Downstream progress
+  // bars must skip the row's goal rather than divide by zero.
+  fields.uncapped = fields.packLeads == null && fields.pricePerLead == null && fields.cap == null;
   const taskId = text(row.clickup_task_id);
   return {
     key: text(row.client_key),
     source: 'sheet',
     taskId,
     taskUrl: taskId ? 'https://app.clickup.com/t/' + taskId : '',
-    parsed: Object.values(fields).some((v) => v != null) || !!text(row.current_terms_raw),
+    parsed,
     syncedAt: text(row.synced_at),
     fields,
     raw: text(row.current_terms_raw) || '',

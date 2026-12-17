@@ -56,12 +56,23 @@ function parseCurrentTerms(markdown) {
     state,
     packLeads: leads(text, /(\d+)\s*-?\s*lead cap/i) || leads(text, /(\d+)\s+leads\s*\/\s*month/i) || (deal ? Number(deal[1]) : null),
   };
-  const later = [...md.matchAll(/(\d+)\s+leads at \$(\d+(?:\.\d+)?)/gi)];
-  if (later.length) {
-    const last = later[later.length - 1];
-    fields.packLeads = Number(last[1]);
-    fields.cap = Number(last[1]);
-    fields.pricePerLead = Number(last[2]);
+  const signedGoal = text.match(/(\d+)\s+signed[\s-]*cases?/i);
+  const statesLeadPrice = /(\d+)\s+leads at \$/i.test(text) || /lead cap/i.test(text) || /\$(\d+(?:\.\d+)?)\s*\/\s*lead/i.test(text);
+  // A signed-case block with no lead price stays blank. An older "50 leads at $500"
+  // line elsewhere in the task must not put that cap back.
+  if (signedGoal && !statesLeadPrice) {
+    fields.packLeads = null;
+    fields.pricePerLead = null;
+    fields.cap = null;
+    fields.signedGoal = Number(signedGoal[1]);
+  } else {
+    const later = [...md.matchAll(/(\d+)\s+leads at \$(\d+(?:\.\d+)?)/gi)];
+    if (later.length) {
+      const last = later[later.length - 1];
+      fields.packLeads = Number(last[1]);
+      fields.cap = Number(last[1]);
+      fields.pricePerLead = Number(last[2]);
+    }
   }
   if (fields.cap == null && fields.packLeads != null) fields.cap = fields.packLeads;
   const parsed = Object.values(fields).some((v) => v != null);

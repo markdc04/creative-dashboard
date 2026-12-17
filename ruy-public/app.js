@@ -6,12 +6,9 @@
   const COLOR_LEADS = '#3987e5';
   const COLOR_SIGNED = '#199e70';
   const CAMPAIGN_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
-  // Ruy prepaid $25,000 for 50 leads at $500 per lead (PPL), regardless of status. Revenue is
-  // $500 × leads delivered, up to the 50 paid for; Budget Left is what's still owed in leads.
-  const PRICE_PER_LEAD = LoudrPacks.ruy.price;
-  const PACKS = LoudrPacks.ruy.packs;
-  const LEAD_TARGET = PACKS.reduce((a, p) => a + p.size, 0);
-  const PREPAID = LEAD_TARGET * PRICE_PER_LEAD;
+  // Current cycle (from Dec 8, 2026): no lead cap, 7 signed cases, $25,000 order.
+  // Pack 1 (leads before that date) stays 50 leads at $500. Blank pack_leads and
+  // price_per_lead must not zero the order or divide the budget.
 
   const NO_CAMPAIGN = 'Not traced to a campaign';
   const STATUSES = ['Signed', 'Rejected', 'Reviewing'];
@@ -181,6 +178,7 @@
   }
 
   // ================= KPI row =================
+  function showMoney(n) { return n == null || !isFinite(n) ? '—' : money(n); }
   function renderKpis(leads) {
     const total = leads.length;
     const signed = leads.filter((l) => isSigned(l.status)).length;
@@ -189,34 +187,36 @@
     const { total: spend } = dailyDeduction(leads);
     const cpl = total > 0 && spend > 0 ? spend / total : 0;
     const costPerCase = signed > 0 && spend > 0 ? spend / signed : 0;
-    // Two prepaid packs of 50. Revenue in the selected range counts those leads up to 100.
-    // Budget Left is the whole contract, so it uses every lead to date.
-    const billed = Math.min(total, LEAD_TARGET);
-    const revenue = billed * PRICE_PER_LEAD;
-    const profit = revenue - spend;
-    const margin = revenue > 0 ? (profit / revenue) * 100 : 0;
-    const clientCpc = signed > 0 ? revenue / signed : 0;
-    const allDelivered = state.leads.length;
-    const budgetLeft = Math.max(0, PREPAID - Math.min(allDelivered, LEAD_TARGET) * PRICE_PER_LEAD);
+    // Cycle progress is the whole contract (leads since Dec 8, signed cases toward 7).
+    // It does not shrink when the date range changes, and it does not stop at 50 leads.
+    const contract = LoudrPacks.ruyFigures(state.leads, { start: null, end: null });
+    const ranged = LoudrPacks.ruyFigures(state.leads, state.range);
+    const revenue = ranged.revenue;
+    const profit = revenue == null ? null : revenue - spend;
+    const margin = revenue > 0 && profit != null ? (profit / revenue) * 100 : null;
+    const clientCpc = contract.cycleSigned > 0 ? contract.orderAmount / contract.cycleSigned : null;
     const dash = '—';
+    const still = contract.remainingCases === 0
+      ? 'Goal reached'
+      : contract.remainingCases + (contract.remainingCases === 1 ? ' signed case still needed' : ' signed cases still needed');
 
     const hasFilter = state.filters.status || state.filters.campaign;
     const tileRows = [
       [
-      ['Total Leads', total.toLocaleString('en-US'), hasFilter ? 'click to clear filters' : (rejected ? rejected.toLocaleString('en-US') + ' rejected' : ''), 'clear'],
+      ['Total Leads', total.toLocaleString('en-US'), hasFilter ? 'click to clear filters' : (rejected ? rejected.toLocaleString('en-US') + ' rejected · no 50-lead cap' : 'no 50-lead cap'), 'clear'],
       ['Cost / Lead', cpl ? money(cpl) : dash, 'ad spend ÷ leads'],
-      ['Signed', signed.toLocaleString('en-US'), 'of ' + total.toLocaleString('en-US') + ' leads · click to filter', 'signed'],
-      ['Cost / Case', costPerCase ? money(costPerCase) : dash, signed ? 'CPC · ad spend ÷ signed cases' : 'no signed cases yet'],
+      ['Signed Cases', contract.cycleSigned + ' / ' + contract.signedGoal, still + ' · ' + contract.cycleLeads.toLocaleString('en-US') + ' leads since ' + contract.cycleStart, 'signed'],
+      ['Cost / Case', costPerCase ? money(costPerCase) : dash, signed ? 'ad spend ÷ signed cases in range' : 'no signed cases in range'],
       ['Conversion Rate', pct(conversionRate), 'signed ÷ leads'],
       ],
       [
       ['Ad Spend', money(spend), 'Ruy’s share of the shared Texas campaigns'],
-      ['Revenue', money(revenue), '$' + PRICE_PER_LEAD + ' × ' + billed.toLocaleString('en-US') + ' leads across ' + PACKS.length + ' packs of ' + PACKS[0].size],
-      ['Profit', money(profit), pct(margin) + ' margin · revenue − ad spend'],
+      ['Revenue', showMoney(revenue), ranged.revenueNote],
+      ['Profit', showMoney(profit), margin == null ? 'revenue − ad spend' : pct(margin) + ' margin · revenue − ad spend'],
       ],
       [
-      ['Client CPC', clientCpc ? money(clientCpc) : dash, signed ? 'what Ruy pays per case · revenue ÷ signed cases' : 'no signed cases yet'],
-      ['Budget Left', money(budgetLeft), '$' + PREPAID.toLocaleString('en-US') + ' − $' + PRICE_PER_LEAD + ' × leads delivered'],
+      ['Client CPC', showMoney(clientCpc), contract.cycleSigned ? 'what Ruy pays per case this cycle · $' + contract.orderAmount.toLocaleString('en-US') + ' order ÷ signed cases' : 'no signed cases this cycle yet'],
+      ['Budget Left', showMoney(contract.budgetLeft), '$' + contract.orderAmount.toLocaleString('en-US') + ' order · ' + contract.remainingCases + ' of ' + contract.signedGoal + ' signed cases left'],
       ],
     ];
     const tileHtml = ([label, value, sub, key]) =>

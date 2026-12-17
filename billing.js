@@ -323,25 +323,22 @@ function lineFor(client) {
   if (client.key === 'ruy') {
     const data = ruy.getData();
     if (!data.updatedAt) return [];
-    const cfg = packConfig.ruy;
-    let rest = (data.leads || []).length;
-    const done = [];
-    let current = null;
-    for (let i = 0; i < cfg.packs.length; i++) {
-      const p = cfg.packs[i];
-      const delivered = Math.min(p.size, rest);
-      rest -= delivered;
-      const row = compose(client, p.size, delivered, { label: 'Pack ' + p.n })[0];
-      const last = i === cfg.packs.length - 1;
-      if (!last && delivered >= p.size) done.push(row);
-      else { current = row; break; }
-    }
-    if (!current) return [];
-    current.history = done.map((d) => d.label + ' completed at ' + d.purchased).join('. ');
     const terms = termFields('ruy');
-    if (terms && terms.pricePerLead) current.pricePerLead = terms.pricePerLead;
-    if (terms && terms.renewalNote) { current.renewalNote = terms.renewalNote; current.renewal = false; }
-    return [current];
+    // An explicit pack size on client_details is a lead cap. Blank pack_leads,
+    // price_per_lead, and cap — or no terms loaded yet — is the signed-case cycle.
+    if (terms && !packConfig.isBlankPack(terms) && (terms.cap || terms.packLeads)) {
+      const size = terms.cap || terms.packLeads;
+      const from = packConfig.ruy.cycleStart;
+      const delivered = (data.leads || []).filter((l) => l.createdDate >= from).length;
+      return compose(client, size, delivered, {
+        label: 'Current cycle',
+        pricePerLead: terms.pricePerLead,
+        renewalNote: terms.renewalNote,
+      });
+    }
+    const line = packConfig.ruyPackLine(data.leads || []);
+    if (terms && terms.renewalNote) line.renewalNote = terms.renewalNote;
+    return [line];
   }
   if (client.key === 'bryan') {
     const data = bryan.getData();

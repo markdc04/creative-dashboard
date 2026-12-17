@@ -16,8 +16,6 @@ const BRYAN_PRICE = 350;
 const BRYAN_FEE = { '2026-09': 1250, '2026-10': 1250 };
 const BRYAN_AUGUST = 20000;
 const packConfig = require('./shared/pack-config');
-const RUY_PRICE = packConfig.ruy.price;
-const RUY_CAP = packConfig.ruy.packs.reduce((a, p) => a + p.size, 0);
 const WA_PRICE = 425;
 
 function inRange(date, start, end) {
@@ -86,16 +84,17 @@ function ruyRow(start, end) {
   const leads = data.leads.filter((l) => inRange(l.createdDate, start, end));
   const signed = leads.filter((l) => l.status === 'Signed');
   const spend = math.sharedCampaignSpend(leads, data.walker).total;
-  const billed = Math.min(leads.length, RUY_CAP);
-  const revenue = billed * RUY_PRICE;
+  const figures = packConfig.ruyFigures(data.leads, { start, end });
   const spendMissing = !(data.walker.spendDaily || []).length && leads.length;
-  const profit = spendMissing ? null : revenue - spend;
-  return pack({ revenue: spendMissing ? null : revenue, cost: spendMissing ? null : spend, profit }, {
+  const revenue = spendMissing ? null : figures.revenue;
+  const profit = revenue == null ? null : revenue - spend;
+  return pack({ revenue, cost: spendMissing ? null : spend, profit }, {
     key: 'ruy', name: 'Ruy Mireles', href: '/ruy/', state: 'TX', stateLabel: 'Texas', kind: 'PPL',
     leads: leads.length, signed: signed.length,
     costPerLead: leads.length ? spend / leads.length : null,
     costPerCase: signed.length ? spend / signed.length : null,
-    source: 'Ruy dashboard · Lead Status Client counts as signed, test rows excluded' + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
+    orderOutsideRange: !!(figures.orderOutsideRange && revenue == null && !spendMissing),
+    source: 'Ruy dashboard · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order' + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
     error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,
     updatedAt: data.updatedAt,
     detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),
@@ -367,7 +366,7 @@ function build({ band = 0.15, start = null, end = null, yesterday = null } = {})
   const revenue = sum(priced, 'revenue');
   const profit = sum(priced, 'profit');
   const yPriced = yRows.filter((r) => r.profit != null);
-  const yWaiting = yRows.filter((r) => r.profit == null && !r.unnetted).map((r) => r.name);
+  const yWaiting = yRows.filter((r) => r.profit == null && !r.unnetted && !r.orderOutsideRange).map((r) => r.name);
   const yProfit = sum(yPriced, 'profit');
   const yRevenue = sum(yPriced, 'revenue');
   const counts = { red: 0, orange: 0, green: 0, grey: 0 };

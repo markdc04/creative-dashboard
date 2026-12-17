@@ -65,9 +65,12 @@
   const PPL_BUDGET_FROM = '2026-09-21';
   // The 10/21 top-up is new money - the first $21,250 (9/21 tranche) must be drawn to zero first.
   const PPL_BUDGET_PREVIOUS = 21250;
-  // Each invoice's lead target, in order: every Washington invoice is $21,250 = 50 leads at $425
-  // (invoices after the last entry repeat it).
-  const PPL_INVOICE_TARGETS = [50];
+  // Each invoice bills $21,250 = 50 leads at $425. Invoice 3 also holds the 16
+  // replacements invoices 1 and 2 owe, so its capacity is 66. Later invoices are
+  // 50 again. Specs live on LoudrPacks.sasoonessWa so /overview uses the same buckets.
+  function pplInvoiceSpec(idx) {
+    return LoudrPacks.waInvoiceSpec(idx);
+  }
   // Out-of-state and invalid-phone leads are replaced, whether or not the status says
   // Rejected (Dec 1 SOP). The rate is owed ÷ the invoice target, never more than 20%.
   // A lead in EXCLUDED_REPLACEMENTS (replacements.js) is not owed, not listed, and not in the rate.
@@ -107,29 +110,30 @@
     return { outOfState, invalidPhone, flagged, owed: flagged, excluded };
   }
   // Splits every WA intake lead since PPL_BUDGET_FROM (Lead Prosper WA and OG WA — the same
-  // 109 the PPL lead total counts), in received order, into invoices of PPL_INVOICE_TARGETS
-  // size each. OG WA leads start 11/13, after the Lead Prosper tab's last row on 11/12, so
+  // 109 the PPL lead total counts), in received order. Invoices 1 and 2 are 50 leads.
+  // Invoice 3 holds leads #101–166 (50 billable + 16 replacements). Invoice 4 starts at
+  // lead #167. OG WA leads start 11/13, after the Lead Prosper tab's last row on 11/12, so
   // counting only Lead Prosper WA left invoice 2 stuck at 16/50. The last entry is the
   // invoice being filled as of that date; one that fills exactly stays last until the next
-  // lead arrives.
+  // lead arrives. With no leads yet, invoice 1 is still returned so the budget tiles have a row.
   function pplInvoices(asOf) {
     const pplLeads = state.leads
       .filter((l) => programOfLead(l) === 'ppl' && l.createdDate >= PPL_BUDGET_FROM && (!asOf || l.createdDate <= asOf))
       .sort((a, b) => (a.createdDate || '').localeCompare(b.createdDate || ''));
-    const invoices = [];
-    let consumed = 0;
-    for (let idx = 0; idx === 0 || consumed < pplLeads.length; idx++) {
-      const target = PPL_INVOICE_TARGETS[idx] || PPL_INVOICE_TARGETS[PPL_INVOICE_TARGETS.length - 1];
-      const leads = pplLeads.slice(consumed, consumed + target);
-      const parts = replacementSummary(leads);
-      invoices.push({
-        invoiceNumber: idx + 1, target, leads,
-        replaceable: parts.owed, rate: Math.min((parts.owed / target) * 100, REPLACEMENT_CAP),
-        ...parts,
-      });
-      consumed += target;
+    let chunks = LoudrPacks.chunkSasoonessWa(pplLeads);
+    if (!chunks.length) {
+      const spec = pplInvoiceSpec(0);
+      chunks = [{ invoiceNumber: 1, billableTarget: spec.billableTarget, capacity: spec.capacity, leads: [] }];
     }
-    return invoices;
+    return chunks.map((chunk) => {
+      const target = chunk.billableTarget;
+      const parts = replacementSummary(chunk.leads);
+      return {
+        invoiceNumber: chunk.invoiceNumber, target, billableTarget: chunk.billableTarget, capacity: chunk.capacity, leads: chunk.leads,
+        replaceable: parts.owed, rate: target ? Math.min((parts.owed / target) * 100, REPLACEMENT_CAP) : 0,
+        ...parts,
+      };
+    });
   }
   // Each invoice's date range for the quick filters. A finished invoice runs from its first
   // lead through its last. The one still filling runs from its first lead through today, and
@@ -141,7 +145,8 @@
     const md = (iso) => Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8, 10));
     let start = PPL_BUDGET_FROM;
     return pplInvoices().filter((inv) => inv.leads.length).map((inv) => {
-      const filling = inv.leads.length < inv.target;
+      // Invoice 3 stays open through lead 66, not the 50th billable lead.
+      const filling = inv.leads.length < inv.capacity;
       const firstLead = inv.leads[0].createdDate;
       const lastLead = inv.leads[inv.leads.length - 1].createdDate;
       const end = filling ? toISO(pacificToday()) : lastLead;
@@ -150,7 +155,7 @@
         label: ordinal(inv.invoiceNumber) + ' invoice (' + md(firstLead) + ' – ' + md(end) + (filling ? ', filling' : '') + ')',
       };
       // The next invoice starts the day after — or that same day, when leads past this invoice's
-      // target came in on its last day.
+      // capacity came in on its last day.
       const next = pplInvoices()[inv.invoiceNumber];
       const dayAfter = toISO(addDays(new Date(lastLead + 'T00:00:00'), 1));
       const nextFirst = next && next.leads.length ? next.leads[0].createdDate : null;
@@ -163,29 +168,19 @@
   // (3 of the 5 leads on 11/25 stay with invoice 2, 2 go to invoice 3). A day with spend
   // and no leads is not billed to an earlier invoice.
   function invoiceLeadsByDate() {
-    const byDate = new Map();
-    for (const inv of pplInvoices()) {
-      for (const l of inv.leads) {
-        if (!l.createdDate) continue;
-        let row = byDate.get(l.createdDate);
-        if (!row) { row = { total: 0, byInv: new Map() }; byDate.set(l.createdDate, row); }
-        row.total++;
-        row.byInv.set(inv.invoiceNumber, (row.byInv.get(inv.invoiceNumber) || 0) + 1);
-      }
-    }
-    return byDate;
+    return LoudrPacks.invoiceLeadCounts(pplInvoices());
   }
   // Spend on a day with no WA lead used to be left out of every invoice. It belongs
   // to whichever invoice is open that day. A day that does have leads is still split
-  // by those leads when two invoices share it.
+  // by those leads when two invoices share it. Leads past #50 on invoice 3 stay in
+  // that invoice until it reaches 66, so W2 WA spend and Walker's campaign share on
+  // those days stay with invoice 3. Nothing is given to invoice 4 until lead #167.
   function invoiceSpendShare(date, inv, counts) {
     if (!inv) return 1;
-    const row = counts && counts.get(date);
-    if (row && row.total) return (row.byInv.get(inv.invoiceNumber) || 0) / row.total;
-    const ranges = pplInvoiceRanges().filter((r) => r.start && date >= r.start && date <= r.end);
-    if (!ranges.length) return 0;
-    const owner = ranges[ranges.length - 1];
-    return owner.key === 'inv' + inv.invoiceNumber ? 1 : 0;
+    const ranges = pplInvoiceRanges().map((r) => ({
+      invoiceNumber: Number(r.key.slice(3)), start: r.start, end: r.end,
+    }));
+    return LoudrPacks.invoiceSpendShare(date, inv.invoiceNumber, counts, ranges);
   }
   // The invoice quick filters only appear on the PPL (WA) tab. They sit at the top of the
   // dropdown, one option per invoice, and are rebuilt on every render so a newly opened
@@ -220,13 +215,30 @@
     sel.value = opt ? state.range.key : 'custom';
   }
 
-  // Sasooness is invoiced $21,250 per Washington invoice. Each invoice's budget is drawn by
-  // $425 × the leads in that invoice's bucket (Lead Prosper WA and OG WA, 50 per invoice).
+  // Sasooness is invoiced $21,250 per Washington invoice. Revenue is $425 × billable
+  // leads, capped at 50. Replacement leads in invoice 3 (slots 51–66) do not add revenue,
+  // so Budget Left is $0 once the 50 billable leads are in. Ad spend still includes every
+  // lead through the invoice's capacity.
   const PPL_INVOICE_AMOUNT = 21250;
   function invoiceBudget(inv) {
-    const leads = inv.leads.length;
-    const revenue = PPL_PRICE_PER_LEAD * leads;
-    return { leads, revenue, left: PPL_INVOICE_AMOUNT - revenue };
+    const billableTarget = inv.billableTarget != null ? inv.billableTarget : inv.target;
+    return LoudrPacks.sasoonessInvoiceBudget(inv.leads.length, billableTarget, PPL_PRICE_PER_LEAD, PPL_INVOICE_AMOUNT);
+  }
+  // Leads past an invoice's billable target are replacement slots. They stay in the
+  // invoice for spend and lead counts, and they are left out of revenue.
+  function replacementSlotSet() {
+    const slots = new Set();
+    for (const inv of pplInvoices()) {
+      const billableTarget = inv.billableTarget != null ? inv.billableTarget : inv.target;
+      for (let i = billableTarget; i < inv.leads.length; i++) slots.add(inv.leads[i]);
+    }
+    return slots;
+  }
+  function billableLeadCount(leads) {
+    const slots = replacementSlotSet();
+    let n = 0;
+    for (const l of leads || []) if (!slots.has(l)) n++;
+    return n;
   }
   function pplCurrentInvoice(asOf) {
     // With an invoice quick filter picked, that invoice is the one shown — its last day can also
@@ -255,6 +267,8 @@
         excluded: invoice.excluded || [], rate: invoice.rate, target: invoice.target, wholeCount: 1,
       };
     }
+    // `inv.target` is the 50 billable leads. Invoice 3's capacity is 66 and must not
+    // become this denominator, or the rate would be owed ÷ 66 instead of owed ÷ 50.
     const set = new Set(leads || []);
     let owed = 0, flagged = 0, outOfState = 0, invalidPhone = 0, target = 0, wholeCount = 0;
     let excluded = [];
@@ -275,12 +289,16 @@
       if (covered.has(l) || programOfLead(l) !== 'ppl') continue;
       partial.push(l);
     }
-    const part = replacementSummary(partial);
+    // Replacement slots are not billable, so they stay out of this denominator.
+    const slots = replacementSlotSet();
+    const billablePartial = [];
+    for (const l of partial) if (!slots.has(l)) billablePartial.push(l);
+    const part = replacementSummary(billablePartial);
     owed += part.flagged;
     flagged += part.flagged;
     outOfState += part.outOfState;
     invalidPhone += part.invalidPhone;
-    target += partial.length;
+    target += billablePartial.length;
     excluded = excluded.concat(part.excluded || []);
     const rate = target > 0 ? Math.min((owed / target) * 100, REPLACEMENT_CAP) : 0;
     return {
@@ -817,9 +835,8 @@
       replaceView = replacementOf(leads, selectedInvoice());
       const rep = replaceView;
       const toReplace = toReplaceDisplay(rep);
-      // Two kinds of WA lead: Lead Prosper WA (bought at $425 each) and OG WA (our own W2 WA
-      // Google campaign, paid for by its ad spend). Revenue is what the WA budget is drawn by:
-      // $425 per Lead Prosper lead plus the OG WA ad spend passed through at cost.
+      // Two kinds of WA lead: Lead Prosper WA and OG WA (our own W2 WA Google campaign).
+      // Both count as leads. Revenue below is $425 per billable lead, not per replacement.
       const lpCount = leads.filter(isLpWa).length;
       const ogCount = total - lpCount;
       const adParts = adSpendBreakdown(leads);
@@ -827,12 +844,18 @@
       const walkerSpent = adParts.total - waOwn;
       const adSpent = adParts.total;
       const cpl = total > 0 && adSpent > 0 ? adSpent / total : 0;
-      // Washington revenue is always $425 × every WA lead, nothing else added.
-      const revenue = PPL_PRICE_PER_LEAD * total;
-      // Budget Left is per invoice: $21,250 − that invoice's revenue ($425 × its WA leads).
+      // Revenue is $425 × billable leads. Invoice 3's replacement slots stay in the
+      // lead count and in ad spend (Profit, Margin, CPL, Cost/Case, Client CPC) and
+      // do not add revenue. Budget Left uses the same cap, per invoice.
+      const billable = billableLeadCount(leads);
+      const revenue = PPL_PRICE_PER_LEAD * billable;
       const invBudget = invoiceBudget(pplInvoice);
       const budgetLeft = invBudget.left;
-      const pplBudgetNote = money(PPL_INVOICE_AMOUNT) + ' invoice ' + pplInvoice.invoiceNumber + ' − ' + money(invBudget.revenue) + ' revenue (' + invBudget.leads + ' leads)';
+      const billableWord = pplInvoice.capacity > pplInvoice.billableTarget ? ' billable' : '';
+      const pplBudgetNote = money(PPL_INVOICE_AMOUNT) + ' invoice ' + pplInvoice.invoiceNumber + ' − ' + money(invBudget.revenue) + ' revenue (' + invBudget.leads + billableWord + ' leads)';
+      const revenueNote = billable === total
+        ? '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads'
+        : '$' + PPL_PRICE_PER_LEAD + ' × ' + billable.toLocaleString('en-US') + ' billable leads · ' + (total - billable).toLocaleString('en-US') + ' replacements not billed';
       const costPerCase = signed > 0 && adSpent > 0 ? adSpent / signed : 0;
       const cpcWithFee = signed > 0 ? revenue / signed : 0;
       const profit = revenue - adSpent;
@@ -845,7 +868,7 @@
         ['', 'Conversion Rate', pct(conversionRate), 'signed (by sign date, referrals excluded) ÷ leads (by created date)', ''],
         ['replace', 'To Replace', toReplace.value, toReplace.sub, toReplace.title],
         ['', 'Replacement Rate', pct(rep.rate), replacementRateNote(rep), ''],
-        ['', 'Revenue', money(revenue), '$' + PPL_PRICE_PER_LEAD + ' × ' + total.toLocaleString('en-US') + ' leads', ''],
+        ['', 'Revenue', money(revenue), revenueNote, ''],
         ['', 'Ad Spent', adSpent ? money(adSpent) : dash, waOwn ? money(walkerSpent) + ' Walker’s campaign + ' + money(waOwn) + ' our W2 WA ads' : 'already spent in Walker’s campaign on these leads', ''],
         ['', 'Profit', money(profit), pct(margin) + ' margin · revenue − ad spend', ''],
         ['', 'CPL (Cost / Lead)', cpl ? money(cpl) : dash, 'ad spend ÷ leads', ''],
@@ -1535,7 +1558,7 @@
     const walkerFull = ClientMath.walkerWaFullSpend(state.walker, { from: win.start, to: win.end });
     const adSpent = walker.total + walkerFull.total + waOwn;
     const cpl = total > 0 ? adSpent / total : 0;
-    const revenue = PPL_PRICE_PER_LEAD * total;
+    const revenue = PPL_PRICE_PER_LEAD * billableLeadCount(leads);
     const budgetLeft = invoiceBudget(pplCurrentInvoice(win.end)).left;
     const costPerCase = signed > 0 ? adSpent / signed : 0;
     const profit = revenue - adSpent;
@@ -1897,17 +1920,25 @@
     const shown = picked ? picked.invoiceNumber : null;
     const invoices = pplInvoices();
     const ranges = new Map(pplInvoiceRanges().map((r) => [r.key, r]));
-    $('#invoices-sub').textContent = 'out of state + invalid phone, capped at ' + REPLACEMENT_CAP + '% of the invoice';
+    $('#invoices-sub').textContent = 'out of state + invalid phone, capped at ' + REPLACEMENT_CAP + '% of the 50 billable leads';
     $('#invoices-body').innerHTML = invoices.map((inv) => {
       const first = inv.leads.length ? inv.leads[0].createdDate : '';
       const last = inv.leads.length ? inv.leads[inv.leads.length - 1].createdDate : '';
-      const filling = inv.leads.length < inv.target;
+      const cap = inv.capacity || inv.target;
+      const billableTarget = inv.billableTarget != null ? inv.billableTarget : inv.target;
+      const filling = inv.leads.length < cap;
+      const room = cap - billableTarget;
+      const billable = Math.min(inv.leads.length, billableTarget);
+      const replacements = Math.max(0, inv.leads.length - billableTarget);
+      const leadsSub = room > 0
+        ? '<div class="panel-sub">' + billable + ' billable · ' + replacements + ' of ' + room + ' replacements</div>'
+        : '';
       const sub = inv.outOfState + ' out of state · ' + inv.invalidPhone + ' invalid phone';
       const tip = (inv.excluded || []).map((e) => 'Excluded: ' + e.name + ' (' + e.createdDate + ', ' + e.reason + '). ' + e.note).join(' ');
       return '<tr class="is-clickable' + (inv.invoiceNumber === shown ? ' is-selected' : '') + '"' + (ranges.has('inv' + inv.invoiceNumber) ? ' data-invoice="inv' + inv.invoiceNumber + '"' : '') + '>' +
         '<td class="name-cell">Invoice ' + inv.invoiceNumber + (filling ? ' <span class="panel-sub">(filling)</span>' : '') + '</td>' +
         '<td>' + (first ? escapeHtml(first === last ? first : first + ' to ' + last) : '—') + '</td>' +
-        '<td class="td-num num">' + inv.leads.length + ' / ' + inv.target + '</td>' +
+        '<td class="td-num"><div class="num">' + inv.leads.length + ' / ' + cap + '</div>' + leadsSub + '</td>' +
         '<td class="td-num"' + (tip ? ' title="' + escapeHtml(tip) + '"' : '') + '><div class="num">' + inv.flagged + '</div><div class="panel-sub">' + escapeHtml(sub) + '</div></td>' +
         '<td class="td-num num">' + pct(inv.rate) + '</td></tr>';
     }).join('');

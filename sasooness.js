@@ -86,7 +86,7 @@ const SOURCE_CODES = { LS004: 'OG' };
 let cache = {
   leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
   weekly: [], trackerRows: [],
-  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], trackerWarnings: [], updatedAt: null, lastError: null,
+  campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], trackerWarnings: [], trackerStatus: [], updatedAt: null, lastError: null,
 };
 
 // Signed is Status alone (column I on the Lead Tracker CRM sheet) — SubStatus (column J) holds
@@ -169,6 +169,23 @@ function rowsFromValues(values) {
     headers.forEach((h, i) => { if (h) obj[h] = row[i] == null ? '' : String(row[i]); });
     return obj;
   });
+}
+// Same objects parseCSV() builds from the public CSV export: trimmed headers and cells, blank
+// rows dropped, missing cells as ''. Sheets API rows are already split, so this is the OAuth
+// side of that parse. Lead Tracker columns (both tabs, row 1): Contact, Month, Created Date,
+// Case Type, Full Name, Mobile Phone, Email, Marketing Source, Status, SubStatus,
+// State Case Location, State, Signed Up Date, Severity Level, Opportunity Id.
+function sheetValuesToRows(values) {
+  const rows = values || [];
+  if (!rows.length) return [];
+  const headers = (rows[0] || []).map((h) => String(h == null ? '' : h).trim());
+  return rows.slice(1)
+    .filter((row) => (row || []).some((cell) => String(cell == null ? '' : cell).trim() !== ''))
+    .map((row) => {
+      const obj = {};
+      headers.forEach((h, idx) => { obj[h] = String((row || [])[idx] == null ? '' : (row || [])[idx]).trim(); });
+      return obj;
+    });
 }
 let cachedWaRange = '';
 function fetchWaSheetValues() {
@@ -718,98 +735,277 @@ function campaignResolver() {
   return (utm) => (!utm ? '' : names.get(utm.toLowerCase()) || ids.get(utm) || utm);
 }
 
-async function leadTrackerTitles() {
-  const html = await fetchText('https://docs.google.com/spreadsheets/d/' + LEADS_B_DOC_ID + '/htmlview');
+// Tab names change rarely. The public /htmlview page was fetched on every poll and was one of
+// the calls Google throttled. Hold a good copy for an hour. OAuth metadata fills the same cache
+// when the Sheets credential is configured, so htmlview is only the fallback.
+const TRACKER_TITLES_TTL_MS = 60 * 60 * 1000;
+const TRACKER_WARN_AFTER_FAILURES = 3;
+const TRACKER_STALE_MS = 30 * 60 * 1000;
+let trackerTitlesCache = null; // { at, titles: Map<gid, title> }
+let sheetMetaCache = null; // { at, titles }
+const trackerRangeCache = new Map(); // gid -> A1 sheet range
+const trackerHealth = new Map(); // gid -> { fails, lastGoodAt, lastGoodRows }
+
+function oauthConfigured() {
+  return !!(process.env.OAUTH_CLIENT_ID && process.env.OAUTH_CLIENT_SECRET && process.env.OAUTH_REFRESH_TOKEN);
+}
+function quoteSheetTitle(title) {
+  return `'${String(title).replace(/'/g, "''")}'`;
+}
+async function sheetTitlesByGid() {
+  if (sheetMetaCache && Date.now() - sheetMetaCache.at < TRACKER_TITLES_TTL_MS) return sheetMetaCache.titles;
+  const meta = await waGetJson(`https://sheets.googleapis.com/v4/spreadsheets/${LEADS_B_DOC_ID}?fields=${encodeURIComponent('sheets.properties')}`);
   const titles = new Map();
-  const re = /items\.push\(\{name: "([^"]+)", pageUrl:[^}]*gid=(\d+)/g;
-  let m;
-  while ((m = re.exec(html))) titles.set(m[2], m[1]);
+  for (const sheet of meta.sheets || []) {
+    const props = (sheet || {}).properties || {};
+    if (props.sheetId == null || !props.title) continue;
+    titles.set(String(props.sheetId), String(props.title));
+  }
+  if (!titles.size) throw new Error('workbook metadata had no tabs');
+  sheetMetaCache = { at: Date.now(), titles };
   return titles;
 }
-function trackerProblem(tab, rows, titles) {
-  const problems = [];
+async function trackerRange(tab) {
+  const cached = trackerRangeCache.get(tab.gid);
+  if (cached) return cached;
+  const titles = await sheetTitlesByGid();
+  const title = titles.get(String(tab.gid)) || tab.title;
+  // The sheet name alone is the whole used grid, the same columns the public CSV export returns.
+  const range = quoteSheetTitle(title);
+  trackerRangeCache.set(tab.gid, range);
+  return range;
+}
+async function fetchTrackerViaOAuth(tab) {
+  const read = async () => {
+    const range = await trackerRange(tab);
+    const json = await waGetJson(`https://sheets.googleapis.com/v4/spreadsheets/${LEADS_B_DOC_ID}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`);
+    return sheetValuesToRows(json.values || []).map((r) => ({ ...r, _tracker: tab.title }));
+  };
+  try {
+    return await read();
+  } catch (err) {
+    if (!/unable to parse range|not found/i.test(String(err && err.message))) throw err;
+    trackerRangeCache.delete(tab.gid);
+    sheetMetaCache = null;
+    return read();
+  }
+}
+async function fetchTrackerRows(tab) {
+  if (oauthConfigured()) {
+    try { return await fetchTrackerViaOAuth(tab); }
+    catch (err) {
+      console.warn(`[${new Date().toISOString()}] ${tab.title} OAuth read failed (${err.message}) — trying the public CSV`);
+    }
+  }
+  const text = await fetchText(csvUrl(tab.gid, LEADS_B_DOC_ID));
+  if (text && /^\uFEFF?\s*</.test(text)) throw new Error('the response was not a CSV');
+  return parseCSV(text || '').map((r) => ({ ...r, _tracker: tab.title }));
+}
+async function leadTrackerTitles() {
+  if (trackerTitlesCache && Date.now() - trackerTitlesCache.at < TRACKER_TITLES_TTL_MS) return trackerTitlesCache.titles;
+  if (oauthConfigured()) {
+    try {
+      const titles = await sheetTitlesByGid();
+      trackerTitlesCache = { at: Date.now(), titles };
+      return titles;
+    } catch (err) {
+      console.warn(`[${new Date().toISOString()}] Lead Tracker tab names via OAuth failed (${err.message}) — trying the public htmlview`);
+    }
+  }
+  try {
+    const html = await fetchText('https://docs.google.com/spreadsheets/d/' + LEADS_B_DOC_ID + '/htmlview');
+    const titles = new Map();
+    const re = /items\.push\(\{name: "([^"]+)", pageUrl:[^}]*gid=(\d+)/g;
+    let m;
+    while ((m = re.exec(html))) titles.set(m[2], m[1]);
+    if (!titles.size) throw new Error('no tab names in the workbook page');
+    trackerTitlesCache = { at: Date.now(), titles };
+    return titles;
+  } catch (err) {
+    if (trackerTitlesCache) {
+      console.warn(`[${new Date().toISOString()}] Lead Tracker tab names could not be checked (${err.message}) — using cached names`);
+      return trackerTitlesCache.titles;
+    }
+    throw err;
+  }
+}
+// Hard problems mean this poll's rows cannot replace the last good copy. A renamed tab still
+// has its data, so that stays a note rather than a failed read.
+function trackerReadIssues(tab, rows, titles) {
+  const hard = [];
+  const soft = [];
   const headers = rows[0] ? Object.keys(rows[0]) : [];
   const missing = TRACKER_HEADERS.filter((h) => !headers.includes(h));
-  const title = titles && titles.get(tab.gid);
-  if (titles && !title) problems.push(`${tab.title} (gid ${tab.gid}) is not in the workbook`);
-  else if (title && title !== tab.title) problems.push(`${tab.title} (gid ${tab.gid}) is named "${title}"`);
-  if (!rows.length) problems.push(`${tab.title} came back empty`);
-  else if (rows.length < tab.minRows) problems.push(`${tab.title} has only ${rows.length} rows`);
-  if (missing.length) problems.push(`${tab.title} is missing ${missing.join(', ')}`);
-  return problems;
+  if (!rows.length) hard.push(`${tab.title} came back empty`);
+  else if (rows.length < tab.minRows) hard.push(`${tab.title} has only ${rows.length} rows`);
+  if (missing.length) hard.push(`${tab.title} is missing ${missing.join(', ')}`);
+  if (titles && titles.size) {
+    const title = titles.get(String(tab.gid));
+    if (title && title !== tab.title) soft.push(`${tab.title} (gid ${tab.gid}) is named "${title}"`);
+    else if (!title && titles.size >= LEAD_TRACKERS.length) soft.push(`${tab.title} (gid ${tab.gid}) is not in the workbook`);
+  }
+  return { hard, soft };
+}
+function failureMessage(tab, reason) {
+  const text = String(reason || 'unknown error').trim();
+  if (text.startsWith(tab.title)) return text;
+  return `${tab.title} could not be read (${text})`;
+}
+// A single throttled poll must not raise the red banner. Warn after 3 failed polls in a row,
+// or as soon as the last good copy is more than 30 minutes old (including when there is none).
+function noteTrackerAttempt(health, outcome, now) {
+  const prev = health || { fails: 0, lastGoodAt: 0 };
+  const next = { fails: prev.fails || 0, lastGoodAt: prev.lastGoodAt || 0 };
+  if (outcome.ok) {
+    next.fails = 0;
+    next.lastGoodAt = now;
+    return { health: next, failed: false, warn: false };
+  }
+  next.fails += 1;
+  const age = next.lastGoodAt ? now - next.lastGoodAt : Infinity;
+  const warn = next.fails >= TRACKER_WARN_AFTER_FAILURES || age > TRACKER_STALE_MS;
+  return { health: next, failed: true, warn };
+}
+function applyTrackerResult(health, tab, outcome, now) {
+  const noted = noteTrackerAttempt(health, { ok: !!outcome.ok }, now);
+  const next = {
+    fails: noted.health.fails,
+    lastGoodAt: noted.health.lastGoodAt,
+    lastGoodRows: (health && health.lastGoodRows) || null,
+  };
+  if (!noted.failed) {
+    next.lastGoodRows = outcome.rows || [];
+    return { health: next, rows: next.lastGoodRows, warnings: outcome.soft || [], incomplete: false, failed: false, warn: false };
+  }
+  const rows = next.lastGoodRows || [];
+  const warnings = noted.warn ? [failureMessage(tab, outcome.reason)] : [];
+  return { health: next, rows, warnings, incomplete: rows.length === 0, failed: true, warn: noted.warn };
+}
+function trackerStatusEntry(tab, health, warnings) {
+  const warned = (warnings || []).some((w) => String(w).indexOf(tab.title) !== -1);
+  return {
+    title: tab.title,
+    ok: !warned,
+    consecutiveFailures: (health && health.fails) || 0,
+    lastGoodAt: (health && health.lastGoodAt) || null,
+  };
 }
 async function fetchLeadTrackers() {
   let titles = null;
-  const warnings = [];
   try { titles = await leadTrackerTitles(); }
   catch (err) {
-    const msg = `Lead Tracker tab names could not be checked (${err.message})`;
-    console.error(msg);
-    warnings.push(msg);
+    console.error(`[${new Date().toISOString()}] Lead Tracker tab names could not be checked (${err.message})`);
   }
   const groups = [];
+  const warnings = [];
+  const status = [];
+  const now = Date.now();
   for (const tab of LEAD_TRACKERS) {
-    let rows = [];
+    let outcome;
     try {
-      const text = await fetchText(csvUrl(tab.gid, LEADS_B_DOC_ID));
-      if (!text || text.trimStart().startsWith('<')) throw new Error('the response was not a CSV');
-      rows = parseCSV(text).map((r) => ({ ...r, _tracker: tab.title }));
+      const rows = await fetchTrackerRows(tab);
+      const issues = trackerReadIssues(tab, rows, titles);
+      outcome = issues.hard.length
+        ? { ok: false, reason: issues.hard.join('; ') }
+        : { ok: true, rows, soft: issues.soft };
     } catch (err) {
-      const msg = `${tab.title} could not be read (${err.message})`;
-      console.error(msg);
-      warnings.push(msg);
-      groups.push({ tab, rows: [] });
-      continue;
+      outcome = { ok: false, reason: err.message };
     }
-    const problems = trackerProblem(tab, rows, titles);
-    for (const msg of problems) console.error(msg);
-    warnings.push(...problems);
-    groups.push({ tab, rows });
+    const applied = applyTrackerResult(trackerHealth.get(tab.gid), tab, outcome, now);
+    trackerHealth.set(tab.gid, applied.health);
+    groups.push({ rows: applied.rows, incomplete: applied.incomplete });
+    warnings.push(...applied.warnings);
+    status.push(trackerStatusEntry(tab, applied.health, applied.warnings));
+    if (applied.failed) {
+      const msg = failureMessage(tab, outcome.reason);
+      console.error(`[${new Date().toISOString()}] ${msg} — ${applied.warn ? 'showing the dashboard warning' : 'keeping last known-good, warning suppressed'} (${applied.health.fails} in a row)`);
+    } else {
+      for (const msg of applied.warnings) console.error(msg);
+    }
   }
-  return { rows: groups.flatMap((g) => g.rows), warnings };
+  return { rows: groups.flatMap((g) => g.rows), warnings, status, incomplete: groups.some((g) => g.incomplete) };
+}
+function recordTrackerAbort(err) {
+  const warnings = [];
+  const status = [];
+  const now = Date.now();
+  const reason = err && err.message ? err.message : 'poll aborted';
+  for (const tab of LEAD_TRACKERS) {
+    const applied = applyTrackerResult(trackerHealth.get(tab.gid), tab, { ok: false, reason }, now);
+    trackerHealth.set(tab.gid, applied.health);
+    warnings.push(...applied.warnings);
+    status.push(trackerStatusEntry(tab, applied.health, applied.warnings));
+  }
+  cache.trackerWarnings = warnings;
+  cache.trackerStatus = status;
 }
 async function pollAll() {
+  const settled = await Promise.allSettled([
+    Promise.all(INTAKE_TABS.map((t) => fetchText(csvUrl(t.gid, INTAKE_DOC_ID)))),
+    fetchLeadTrackers(),
+    fetchText(csvUrl(WEEKLY_GID, LEADS_B_DOC_ID)),
+    fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID)),
+    fetchText(csvUrl(SASOONESS_TAB_GID, WORKBOOK_ID)),
+    fetchText(csvUrl(ALL_CASES_GID, WORKBOOK_ID)),
+    fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(WALKER_LOG_TAB)),
+    Promise.all(WALKER_STATE_TABS.map((tab) => fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(tab)))),
+    metaDailyFor(CAMPAIGN_PATTERN),
+    metaCampaignDailyFor(CAMPAIGN_PATTERN),
+    metaAdCampaignsFor(CAMPAIGN_PATTERN),
+  ]);
+  const names = ['intake tabs', 'lead trackers', '2026 weekly', 'all leads', 'sasooness tab', 'signed cases', 'walker log', 'walker state tabs', 'meta daily', 'meta campaigns', 'meta ads'];
+  const failed = settled.map((r, i) => (r.status === 'rejected' ? names[i] + ': ' + ((r.reason && r.reason.message) || r.reason) : null)).filter(Boolean);
+  if (failed.length) console.error(`[${new Date().toISOString()}] Sasooness poll kept last known-good for: ${failed.join('; ')}`);
+  const [intakeRes, trackerRes, weeklyRes, allLeadsRes, tabRes, casesRes, walkerRes, walkerStateRes, metaDailyRes, metaCampaignRes, metaAdRes] = settled;
   try {
-    const [intakeCsvs, trackers, weeklyCsv, allLeadsCsv, tabCsv, casesCsv, walkerCsv, walkerStateCsvs, metaDaily, metaCampaignDaily, metaAdCampaigns] = await Promise.all([
-      Promise.all(INTAKE_TABS.map((t) => fetchText(csvUrl(t.gid, INTAKE_DOC_ID)))),
-      fetchLeadTrackers(),
-      fetchText(csvUrl(WEEKLY_GID, LEADS_B_DOC_ID)),
-      fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID)),
-      fetchText(csvUrl(SASOONESS_TAB_GID, WORKBOOK_ID)),
-      fetchText(csvUrl(ALL_CASES_GID, WORKBOOK_ID)),
-      fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(WALKER_LOG_TAB)),
-      Promise.all(WALKER_STATE_TABS.map((tab) => fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(tab)))),
-      metaDailyFor(CAMPAIGN_PATTERN),
-      metaCampaignDailyFor(CAMPAIGN_PATTERN),
-      metaAdCampaignsFor(CAMPAIGN_PATTERN),
-    ]);
-    const intakeSets = INTAKE_TABS.map((t, i) => ({ channel: t.channel, rows: parseCSV(intakeCsvs[i]) }));
-    try {
-      const [waRows, extraRows] = await Promise.all([fetchWaLeadRows(), fetchWagencyExtraRows()]);
-      cache.wagencyDaily = wagencyDayCounts(waRows, extraRows, intakeSets);
-      const applied = applyWaLeadSource(intakeSets, waRows);
-      if (!applied.applied) console.warn(`[${new Date().toISOString()}] Sasoones (WA) has no rows on/after ${WA_CUTOFF} — keeping the intake tabs for those days`);
-    } catch (err) {
-      console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
+    let intakeSets = null;
+    if (intakeRes.status === 'fulfilled') {
+      intakeSets = INTAKE_TABS.map((t, i) => ({ channel: t.channel, rows: parseCSV(intakeRes.value[i]) }));
+      try {
+        const [waRows, extraRows] = await Promise.all([fetchWaLeadRows(), fetchWagencyExtraRows()]);
+        cache.wagencyDaily = wagencyDayCounts(waRows, extraRows, intakeSets);
+        const applied = applyWaLeadSource(intakeSets, waRows);
+        if (!applied.applied) console.warn(`[${new Date().toISOString()}] Sasoones (WA) has no rows on/after ${WA_CUTOFF} — keeping the intake tabs for those days`);
+      } catch (err) {
+        console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
+      }
     }
-    const rowsB = trackers.rows;
-    cache.trackerWarnings = trackers.warnings;
-    cache.lastError = trackers.warnings.length ? trackers.warnings.join(' ') : null;
-    const trackerBroken = trackers.warnings.some((w) => /empty|only \d+ rows|missing|could not be read|not in the workbook/.test(w));
-    if (intakeSets[0].rows.length < 10 || rowsB.length < 10 || (trackerBroken && cache.leads.length)) {
-      console.error(`[${new Date().toISOString()}] Sasooness lead trackers look broken (OG=${intakeSets[0].rows.length}, CRM=${rowsB.length} rows)${trackers.warnings.length ? ': ' + trackers.warnings.join('; ') : ''} — keeping last known-good leads`);
+    if (trackerRes.status === 'fulfilled') {
+      const trackers = trackerRes.value;
+      cache.trackerWarnings = trackers.warnings;
+      cache.trackerStatus = trackers.status;
+      const rowsB = trackers.rows;
+      const intakeOk = !!(intakeSets && intakeSets[0] && intakeSets[0].rows.length >= 10);
+      const rowsOk = rowsB.length >= 10;
+      // A finished tracker read still refreshes the client sheet when intake failed.
+      // A tracker with no last-good rows does not replace a lead list we already have.
+      if (!trackers.incomplete && rowsOk) cache.trackerRows = rowsB;
+      if (!intakeOk || !rowsOk || (trackers.incomplete && cache.leads.length)) {
+        console.error(`[${new Date().toISOString()}] Sasooness lead trackers look broken (OG=${intakeSets ? intakeSets[0].rows.length : 'n/a'}, CRM=${rowsB.length} rows)${trackers.warnings.length ? ': ' + trackers.warnings.join('; ') : ''} — keeping last known-good leads`);
+      } else {
+        cache.leads = mergeLeads(intakeSets, rowsB);
+        cache.trackerRows = rowsB;
+      }
     } else {
-      cache.leads = mergeLeads(intakeSets, rowsB);
-      cache.trackerRows = rowsB;
+      recordTrackerAbort(trackerRes.reason);
     }
-    const weekly = parseWeekly(weeklyCsv);
-    if (weekly.length >= 10) cache.weekly = weekly; else console.warn(`[${new Date().toISOString()}] Sasooness 2026 weekly tab looks broken (${weekly.length} weeks) — keeping last known-good`);
-    const campaignTags = parseCampaignTags(allLeadsCsv);
-    if (campaignTags.byEmail.size >= 30) cache.campaignTags = campaignTags;
-    const schedule = parseSchedule(tabCsv);
-    if (schedule.length >= 3) cache.schedule = schedule; else console.warn(`[${new Date().toISOString()}] Sasooness fee/budget schedule not found (${schedule.length} months) — keeping last known-good`);
-    const dropped = parseDropped(casesCsv);
-    if (casesCsv.trimStart().startsWith('<')) console.warn(`[${new Date().toISOString()}] Sasooness signed-cases tab not readable — keeping last known-good dropped list`); else cache.droppedEmails = dropped;
+    if (weeklyRes.status === 'fulfilled') {
+      const weekly = parseWeekly(weeklyRes.value);
+      if (weekly.length >= 10) cache.weekly = weekly; else console.warn(`[${new Date().toISOString()}] Sasooness 2026 weekly tab looks broken (${weekly.length} weeks) — keeping last known-good`);
+    }
+    if (allLeadsRes.status === 'fulfilled') {
+      const campaignTags = parseCampaignTags(allLeadsRes.value);
+      if (campaignTags.byEmail.size >= 30) cache.campaignTags = campaignTags;
+    }
+    if (tabRes.status === 'fulfilled') {
+      const schedule = parseSchedule(tabRes.value);
+      if (schedule.length >= 3) cache.schedule = schedule; else console.warn(`[${new Date().toISOString()}] Sasooness fee/budget schedule not found (${schedule.length} months) — keeping last known-good`);
+    }
+    if (casesRes.status === 'fulfilled') {
+      const casesCsv = casesRes.value;
+      if (String(casesCsv || '').trimStart().startsWith('<')) console.warn(`[${new Date().toISOString()}] Sasooness signed-cases tab not readable — keeping last known-good dropped list`);
+      else cache.droppedEmails = parseDropped(casesCsv);
+    }
     // Union the rollup with the per-state tabs, deduped on (person, date, campaign, ad) — a lead
     // present in both isn't double-counted, but one only in a state tab (dropped by the rollup)
     // still gets in.
@@ -820,29 +1016,33 @@ async function pollAll() {
     // (marked `backup`, so it also loses any tie). Without this, Joseph Humiston's 11/6 lead showed
     // NR3RonHook from the WA tab while Walker logged that submission under GirlHurtHook, and the
     // duplicate rows were counted twice in the campaign's daily lead total.
-    const walkerLogRollup = parseWalkerLog(walkerCsv);
-    const walkerLogStates = walkerStateCsvs.flatMap((csv) => parseWalkerLog(csv));
-    const rollupDays = new Set();
-    for (const r of walkerLogRollup) { if (r.email) rollupDays.add(r.date + '|e' + r.email); if (r.phone) rollupDays.add(r.date + '|p' + r.phone); }
-    const seenWalkerRows = new Set();
-    const walkerLog = [];
-    for (const r of walkerLogRollup) {
-      const key = [r.email, r.phone, r.date, r.campaignId, r.adId].join('|');
-      if (seenWalkerRows.has(key)) continue;
-      seenWalkerRows.add(key);
-      walkerLog.push(r);
+    if (walkerRes.status === 'fulfilled' && walkerStateRes.status === 'fulfilled') {
+      const walkerCsv = walkerRes.value;
+      const walkerStateCsvs = walkerStateRes.value;
+      const walkerLogRollup = parseWalkerLog(walkerCsv);
+      const walkerLogStates = walkerStateCsvs.flatMap((csv) => parseWalkerLog(csv));
+      const rollupDays = new Set();
+      for (const r of walkerLogRollup) { if (r.email) rollupDays.add(r.date + '|e' + r.email); if (r.phone) rollupDays.add(r.date + '|p' + r.phone); }
+      const seenWalkerRows = new Set();
+      const walkerLog = [];
+      for (const r of walkerLogRollup) {
+        const key = [r.email, r.phone, r.date, r.campaignId, r.adId].join('|');
+        if (seenWalkerRows.has(key)) continue;
+        seenWalkerRows.add(key);
+        walkerLog.push(r);
+      }
+      for (const r of walkerLogStates) {
+        if ((r.email && rollupDays.has(r.date + '|e' + r.email)) || (r.phone && rollupDays.has(r.date + '|p' + r.phone))) continue;
+        const key = [r.email, r.phone, r.date].join('|');
+        if (seenWalkerRows.has(key)) continue;
+        seenWalkerRows.add(key);
+        walkerLog.push({ ...r, backup: true });
+      }
+      if (walkerLog.length >= 100) cache.walkerLog = walkerLog; else console.warn(`[${new Date().toISOString()}] Walker lead log looks broken (${walkerLog.length} rows) — keeping last known-good`);
     }
-    for (const r of walkerLogStates) {
-      if ((r.email && rollupDays.has(r.date + '|e' + r.email)) || (r.phone && rollupDays.has(r.date + '|p' + r.phone))) continue;
-      const key = [r.email, r.phone, r.date].join('|');
-      if (seenWalkerRows.has(key)) continue;
-      seenWalkerRows.add(key);
-      walkerLog.push({ ...r, backup: true });
-    }
-    if (walkerLog.length >= 100) cache.walkerLog = walkerLog; else console.warn(`[${new Date().toISOString()}] Walker lead log looks broken (${walkerLog.length} rows) — keeping last known-good`);
-    cache.metaDaily = metaDaily;
-    cache.metaCampaignDaily = metaCampaignDaily;
-    cache.metaAdCampaigns = metaAdCampaigns;
+    if (metaDailyRes.status === 'fulfilled') cache.metaDaily = metaDailyRes.value;
+    if (metaCampaignRes.status === 'fulfilled') cache.metaCampaignDaily = metaCampaignRes.value;
+    if (metaAdRes.status === 'fulfilled') cache.metaAdCampaigns = metaAdRes.value;
     cache.updatedAt = Date.now();
     cache.lastError = null;
   } catch (err) {
@@ -930,7 +1130,7 @@ function getData() {
   };
   return {
     leads, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
-    campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule, warnings: cache.trackerWarnings || [] }, updatedAt: cache.updatedAt, lastError: cache.lastError,
+    campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule, warnings: cache.trackerWarnings || [], trackerStatus: cache.trackerStatus || [] }, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
 
@@ -940,4 +1140,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, WA_CUTOFF, WA_LEADS_TAB };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB };

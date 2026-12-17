@@ -397,7 +397,7 @@
   const NO_CAMPAIGN = '@none';
 
   const state = {
-    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] }, wagencyDaily: [], warnings: [],
+    leads: [], campaignSpend: [], schedule: [], walker: { campaigns: [], spendDaily: [], leadsDaily: [] }, wagencyDaily: [], warnings: [], trackerStatus: [],
     search: '',
     range: { key: 'all', start: null, end: null },
     // Clicking any figure, row, slice, bar or point on the page sets one of these; every table,
@@ -540,6 +540,7 @@
       state.walker = d.walker || state.walker;
       state.wagencyDaily = d.wagencyDaily || [];
       state.warnings = (d.settings && d.settings.warnings) || [];
+      state.trackerStatus = (d.settings && d.settings.trackerStatus) || [];
       state.billing = d.billing || null;
       if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
@@ -1950,13 +1951,39 @@
     LoudrPack.render(state.billing, { side });
   }
 
+  function formatFetchedAt(ts) {
+    const d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    try { return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); }
+    catch (err) { return d.toISOString(); }
+  }
+  // Empty warnings hide the banner and wipe its text. After a run of failed polls the
+  // message names the tracker and, when we still have a copy, when that copy was read.
+  function trackerBannerText() {
+    const warnings = (state.warnings || []).map((w) => String(w || '').trim()).filter(Boolean);
+    if (!warnings.length) return '';
+    const extras = [];
+    for (const s of state.trackerStatus || []) {
+      if (!s || !s.title || (s.consecutiveFailures || 0) < 1) continue;
+      if (!warnings.some((w) => w.indexOf(s.title) !== -1)) continue;
+      if (!s.lastGoodAt) {
+        extras.push(s.title + ': no earlier copy is available.');
+        continue;
+      }
+      const when = formatFetchedAt(s.lastGoodAt);
+      if (!when || warnings.some((w) => w.indexOf(when) !== -1)) continue;
+      extras.push('Last good ' + s.title + ' data was fetched ' + when + '.');
+    }
+    return warnings.concat(extras).join(' ');
+  }
+
   function render() {
     renderPack();
     const warn = $('#tracker-warning');
     if (warn) {
-      const text = (state.warnings || []).join(' ');
-      warn.hidden = !text;
+      const text = trackerBannerText();
       warn.textContent = text;
+      warn.hidden = !text;
     }
     // Which statuses the donut shows individually (the rest fold into "Other") — computed first
     // because an "Other statuses" filter is defined in terms of it.

@@ -51,7 +51,10 @@ const CREATIVE_TRACKER_GID = '623888576';
 const EXTRA_CREDITS_DOC_ID = '1m_2QOFms0_17c0KNNA_YTM0WtS9wFyy8bt4hNuhdBno';
 const EXTRA_CREDITS_GID = '0';
 
-const POLL_MS = 30000;
+// Two minutes. Polling every 30s from one Render IP made Google throttle the public CSV
+// exports. The pages still read the in-memory cache, so a manual refresh stays instant.
+// POLL_MS overrides this (milliseconds) when it is set to a positive number.
+const POLL_MS = Number(process.env.POLL_MS) > 0 ? Number(process.env.POLL_MS) : 120000;
 const PORT = process.env.PORT || 4174;
 
 let cache = { rows: [], updatedAt: null, hash: null };

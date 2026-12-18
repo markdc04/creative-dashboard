@@ -124,53 +124,104 @@
     return { days, total: days.reduce((a, d) => a + d.deduct, 0) };
   }
 
-  // Agency (AZ) invoices, the same list the Sasooness page spends down. The fee on the page
-  // is the open invoice's 35%, not 35% of spend and not every invoice added together.
+  // Agency (AZ) $75,000 invoices, spent down in order. Each is $48,750 ad budget (65%) and a
+  // flat $26,250 marketing fee (35% of the invoice, not of spend). The Sasooness page and
+  // /overview both call agencyInvoices, so they close the same invoice on the same day.
+  // `spendRows` is one amount per campaign-day: Arizona's own ads AND Sasooness's Lead Prosper /
+  // WAGENCY AZ share (the partner deduction). Pass the share as `spend`, or as `deduct` when
+  // spend is omitted. The day an invoice's $48,750 is used up, the next starts the following
+  // day and the overspend carries in. Invoice #1367 fills Oct 1–Nov 11. Invoice #1381 fills
+  // Nov 12–Dec 14. Whop #00000023 starts Dec 15 and stays open, with a 188-lead target.
   const AGENCY_INVOICE_FROM = '2026-10-01';
   const FEE_SHARE = 0.35;
+  const AGENCY_AD_BUDGET = 48750;
+  const AGENCY_MARKETING_FEE = 26250;
   const AGENCY_INVOICES = [
-    { label: 'Invoice 1', total: 75000 },
-    { label: 'Invoice #1381', total: 75000 },
+    { label: 'Invoice #1367', total: 75000, budget: AGENCY_AD_BUDGET, fee: AGENCY_MARKETING_FEE },
+    { label: 'Invoice #1381', total: 75000, budget: AGENCY_AD_BUDGET, fee: AGENCY_MARKETING_FEE },
+    { label: 'Whop #00000023', total: 75000, budget: AGENCY_AD_BUDGET, fee: AGENCY_MARKETING_FEE, leadCap: 188 },
   ];
   function addDaysIso(iso, n) {
     const d = new Date(iso + 'T00:00:00Z');
     d.setUTCDate(d.getUTCDate() + n);
     return d.toISOString().slice(0, 10);
   }
-  function agencyInvoices(ownRows, asOf) {
+  function agencySpendAmount(r) {
+    if (!r) return 0;
+    if (r.spend != null && r.spend !== '') return +r.spend || 0;
+    return +r.deduct || 0;
+  }
+  function agencyBudgetOf(inv) {
+    return inv.budget != null ? inv.budget : inv.total * (1 - FEE_SHARE);
+  }
+  function agencyFeeOf(inv) {
+    return inv.fee != null ? inv.fee : inv.total * FEE_SHARE;
+  }
+  function agencyInvoices(spendRows, asOf) {
     const byDay = new Map();
-    for (const r of ownRows || []) {
-      if (!r.date || r.date < AGENCY_INVOICE_FROM || r.date > asOf) continue;
-      byDay.set(r.date, (byDay.get(r.date) || 0) + (r.spend || 0));
+    for (const r of spendRows || []) {
+      if (!r || !r.date || r.date < AGENCY_INVOICE_FROM || (asOf && r.date > asOf)) continue;
+      const amount = agencySpendAmount(r);
+      if (!(amount > 0)) continue;
+      byDay.set(r.date, (byDay.get(r.date) || 0) + amount);
     }
     const out = [];
     let i = 0, spent = 0, from = AGENCY_INVOICE_FROM, carried = 0;
     const cur = () => AGENCY_INVOICES[Math.min(i, AGENCY_INVOICES.length - 1)];
+    const push = (usedUpOn) => {
+      const spec = cur();
+      const budget = agencyBudgetOf(spec);
+      out.push({
+        label: spec.label, total: spec.total, index: i, from, usedUpOn, carriedIn: carried,
+        spent, budget, left: budget - spent, fee: agencyFeeOf(spec),
+        leadCap: spec.leadCap == null ? null : spec.leadCap,
+      });
+    };
     for (const d of [...byDay.keys()].sort()) {
       spent += byDay.get(d);
-      const budget = cur().total * (1 - FEE_SHARE);
+      const budget = agencyBudgetOf(cur());
       if (spent >= budget && i < AGENCY_INVOICES.length - 1) {
-        out.push({ label: cur().label, from, fee: cur().total * FEE_SHARE });
+        push(d);
         carried = spent - budget;
         spent = carried;
         i++;
         from = addDaysIso(d, 1);
       }
     }
-    if (asOf >= from) out.push({ label: cur().label, from, fee: cur().total * FEE_SHARE });
+    if (asOf >= from) push(null);
     return out;
   }
+  // Quick-filter rows for the Agency (AZ) date dropdown. A closed invoice ends the day its
+  // budget was used up. The open one ends on `today` and is marked ongoing.
+  function agencyInvoiceRanges(invoices, today) {
+    const ordinal = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+    const md = (iso) => Number(String(iso).slice(5, 7)) + '/' + Number(String(iso).slice(8, 10));
+    return (invoices || []).map((inv, idx) => {
+      const filling = !inv.usedUpOn;
+      const end = filling ? today : inv.usedUpOn;
+      const n = idx + 1;
+      return {
+        key: 'azinv' + n, start: inv.from, end, filling, invoice: inv,
+        label: ordinal(n) + ' invoice (' + md(inv.from) + ' – ' + md(end) + (filling ? ', ongoing' : '') + ')',
+      };
+    });
+  }
   // The Marketing Fee tile. Null when no invoice has started, so the caller can use the
-  // pre-September contract instead.
-  function agencyInvoiceFee(ownRows, asOf) {
+  // pre-September contract instead. `spendRows` is own ads plus the Lead Prosper share.
+  function agencyInvoiceFee(spendRows, asOf) {
     if (!asOf || asOf < AGENCY_INVOICE_FROM) return null;
-    const list = agencyInvoices(ownRows, asOf);
+    const list = agencyInvoices(spendRows, asOf);
     const inv = list[list.length - 1];
-    return inv ? { fee: inv.fee, label: inv.label } : null;
+    if (!inv) return null;
+    return {
+      fee: inv.fee, label: inv.label, from: inv.from, left: inv.left, budget: inv.budget,
+      carriedIn: inv.carriedIn, spent: inv.spent, leadCap: inv.leadCap, usedUpOn: inv.usedUpOn,
+    };
   }
 
   return {
-    sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoiceFee, WA_OWN_FROM, AGENCY_INVOICE_FROM,
+    sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoices, agencyInvoiceRanges, agencyInvoiceFee,
+    AGENCY_INVOICES, WA_OWN_FROM, AGENCY_INVOICE_FROM,
     WALKER_WA_CAMPAIGN_ID, WALKER_WA_CAMPAIGN_NAME, WALKER_WA_FULL_FROM, WALKER_WA_FULL_NOTE,
     isWalkerWaCampaign, isWagencySource, isWalkerWaFullDay, dropWalkerWaFullDays, walkerWaFullSpend,
   };

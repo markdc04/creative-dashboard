@@ -211,7 +211,7 @@
     if (!group) {
       group = document.createElement('optgroup');
       group.label = label;
-      group.setAttribute(attr.slice(1, -1), '1');
+      group.setAttribute(attr, '1');
       const anchor = sel.querySelector('option[value="all"]');
       if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
       else sel.appendChild(group);
@@ -234,8 +234,8 @@
   }
   function syncInvoiceOptions() {
     const program = state.filters.program;
-    upsertInvoiceGroup('[data-invoices]', program === 'ppl', 'PPL (WA) invoices', pplInvoiceRanges, /^inv(\d+)$/);
-    upsertInvoiceGroup('[data-az-invoices]', program === 'agency', 'Agency (AZ) invoices', agencyInvoiceRanges, /^azinv(\d+)$/);
+    upsertInvoiceGroup('data-invoices', program === 'ppl', 'PPL (WA) invoices', pplInvoiceRanges, /^inv(\d+)$/);
+    upsertInvoiceGroup('data-az-invoices', program === 'agency', 'Agency (AZ) invoices', agencyInvoiceRanges, /^azinv(\d+)$/);
     const sel = $('#quick-range');
     const opt = sel.querySelector('option[value="' + state.range.key + '"]');
     sel.value = opt ? state.range.key : 'custom';

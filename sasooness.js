@@ -29,6 +29,14 @@ const WA_LEADS_DOC_ID = '1yu4UlX3wwe11NZvDO1RZ2S5vFMAcGHTOISRNVULq1l0';
 const WA_LEADS_GID = '403097557';
 const WA_LEADS_TAB = 'Sasoones (WA)';
 const WA_CUTOFF = '2026-12-02';
+// Same workbook, tab "Sasoones (AZ)". The OG intake tab ends 2026-12-10 and Lead Tracker AZ
+// stopped updating after 2026-12-14, while this tab has every AZ lead from 2026-12-11.
+// A Walker contact source joins Lead Prosper AZ (so the shared-spend split still applies);
+// every other source, including "Sasoones - ARA (Google) - AZ", joins OG. People already on
+// an intake tab are not added again, and nothing already loaded is removed.
+const AZ_LEADS_GID = '2114654340';
+const AZ_LEADS_TAB = 'Sasoones (AZ)';
+const AZ_CUTOFF = '2026-12-11';
 // Same workbook. These tabs hold WAGENCY leads that were routed to Walker instead of
 // Sasooness (disqualified or otherwise not posted on Sasoones (WA)). They count as
 // generated, not as sent.
@@ -187,29 +195,36 @@ function sheetValuesToRows(values) {
       return obj;
     });
 }
-let cachedWaRange = '';
-function fetchWaSheetValues() {
-  const rangeReady = cachedWaRange
-    ? Promise.resolve(cachedWaRange)
+const cachedTabRanges = new Map();
+function fetchWalkerTabValues(gid, fallbackTab) {
+  const key = String(gid);
+  const rangeReady = cachedTabRanges.has(key)
+    ? Promise.resolve(cachedTabRanges.get(key))
     : waGetJson(`https://sheets.googleapis.com/v4/spreadsheets/${WA_LEADS_DOC_ID}?fields=${encodeURIComponent('sheets.properties')}`).then((meta) => {
-      const found = (meta.sheets || []).find((s) => String(((s || {}).properties || {}).sheetId) === WA_LEADS_GID);
-      const title = (found && found.properties && found.properties.title) || WA_LEADS_TAB;
-      cachedWaRange = `'${String(title).replace(/'/g, "''")}'!A:S`;
-      return cachedWaRange;
+      const found = (meta.sheets || []).find((s) => String(((s || {}).properties || {}).sheetId) === key);
+      const title = (found && found.properties && found.properties.title) || fallbackTab;
+      const range = `'${String(title).replace(/'/g, "''")}'!A:S`;
+      cachedTabRanges.set(key, range);
+      return range;
     });
   return rangeReady.then((range) => waGetJson(
     `https://sheets.googleapis.com/v4/spreadsheets/${WA_LEADS_DOC_ID}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`
   ).then((j) => rowsFromValues(j.values || [])));
 }
-async function fetchWaLeadRows() {
+// OAuth first (the workbook is not always shared publicly), then the public CSV. fetchText
+// retries throttled and HTML responses; the caller keeps the last good rows when both fail.
+async function fetchWalkerTabRows(gid, fallbackTab) {
   if (process.env.OAUTH_CLIENT_ID && process.env.OAUTH_REFRESH_TOKEN) {
-    try { return await fetchWaSheetValues(); }
-    catch (err) { console.warn(`[${new Date().toISOString()}] Sasoones (WA) OAuth read failed (${err.message}) — trying the public CSV`); }
+    try { return await fetchWalkerTabValues(gid, fallbackTab); }
+    catch (err) { console.warn(`[${new Date().toISOString()}] ${fallbackTab} OAuth read failed (${err.message}) — trying the public CSV`); }
   }
-  const text = await fetchText(csvUrl(WA_LEADS_GID, WA_LEADS_DOC_ID));
-  if (!text || text.trimStart().startsWith('<')) throw new Error('Sasoones (WA) CSV is not readable');
+  const text = await fetchText(csvUrl(gid, WA_LEADS_DOC_ID));
+  if (!text || text.trimStart().startsWith('<')) throw new Error(fallbackTab + ' CSV is not readable');
   return parseCSV(text);
 }
+function fetchWaLeadRows() { return fetchWalkerTabRows(WA_LEADS_GID, WA_LEADS_TAB); }
+function fetchAzLeadRows() { return fetchWalkerTabRows(AZ_LEADS_GID, AZ_LEADS_TAB); }
+let lastAzLeadRows = null;
 // Contact Source on this tab is "Sasoones - ARA (Google) - WA", our own Google campaign,
 // which is the OG WA channel. A Lead Prosper source would stay Lead Prosper WA.
 // WAGENCY rows stay on that same channel so the invoice lead count does not move;
@@ -267,6 +282,67 @@ function applyWaLeadSource(intakeSets, waRows) {
     added++;
   }
   return { applied: true, added, dropped };
+}
+
+// Contact Source "Agency 7. (W1) - Walker (AZ Google)" is the Walker partner flow.
+// "Sasoones - ARA (Google) - AZ" and anything else without "walker" is the original campaign.
+function azChannelOf(row) {
+  const source = row['Contact Source'] || row.contactSource || '';
+  return /walker/i.test(source) ? 'Lead Prosper AZ' : 'OG';
+}
+function azIntakeRow(row) {
+  const out = {
+    Date: row._date,
+    Name: row['Name'] || row.Name || '',
+    Email: row['Email'] || row.Email || '',
+    Phone: row['Phone'] || row.Phone || '',
+    'Lead Status': row['Lead Status'] || '',
+    'Reason for Rejection': row['Reason for Rejection'] || '',
+    'Opportunity ID (Lead Docket)': row['Opportunity ID (Lead Docket)'] || '',
+    'Contact Source': row['Contact Source'] || '',
+    'UTM Campaign': row['UTM Campaign'] || '',
+    'UTM Term': row['UTM Term'] || '',
+  };
+  for (const key of Object.keys(row)) {
+    if (/^utm\b/i.test(key) && out[key] == null) out[key] = row[key] || '';
+  }
+  return out;
+}
+// From AZ_CUTOFF, Sasoones (AZ) fills AZ leads the OG and Lead Prosper AZ tabs no longer
+// receive. Unlike the WA tab, it does not replace those tabs: a row already loaded stays,
+// including OG and Lead Prosper AZ rows dated on or after the cutoff. Lead Tracker AZ is
+// merged later and is not touched here, so a tracker-only row (Faith Matus Batopis,
+// 2026-12-14) stays. A new-tab row whose email or phone is already loaded is the same
+// person and is not added again.
+function applyAzLeadSource(intakeSets, azRows) {
+  const fresh = (azRows || []).map((r) => ({ ...r, _date: toISODate(r['Date'] || r.Date) })).filter((r) => r._date && r._date >= AZ_CUTOFF);
+  if (!fresh.length) return { applied: false, added: 0, skipped: 0 };
+  const seenEmail = new Set();
+  const seenPhone = new Set();
+  for (const set of intakeSets || []) {
+    for (const row of set.rows || []) {
+      const email = normEmail(row['Email'] || row.Email);
+      const phone = phone10(row['Phone'] || row.Phone);
+      if (email) seenEmail.add(email);
+      if (phone) seenPhone.add(phone);
+    }
+  }
+  const byChannel = new Map((intakeSets || []).map((s) => [s.channel, s]));
+  let added = 0;
+  let skipped = 0;
+  fresh.sort((a, b) => a._date.localeCompare(b._date) || String(a.Name || a['Name'] || '').localeCompare(String(b.Name || b['Name'] || '')));
+  for (const row of fresh) {
+    const email = normEmail(row['Email'] || row.Email);
+    const phone = phone10(row['Phone'] || row.Phone);
+    if ((email && seenEmail.has(email)) || (phone && seenPhone.has(phone))) { skipped++; continue; }
+    const set = byChannel.get(azChannelOf(row));
+    if (!set) { skipped++; continue; }
+    set.rows.push(azIntakeRow(row));
+    if (email) seenEmail.add(email);
+    if (phone) seenPhone.add(phone);
+    added++;
+  }
+  return { applied: true, added, skipped };
 }
 
 // WAGENCY leads per day. `generated` is every matching row on Sasoones (WA) plus the
@@ -969,6 +1045,19 @@ async function pollAll() {
       } catch (err) {
         console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
       }
+      try {
+        const azRows = await fetchAzLeadRows();
+        lastAzLeadRows = azRows;
+        const appliedAz = applyAzLeadSource(intakeSets, azRows);
+        if (!appliedAz.applied) console.warn(`[${new Date().toISOString()}] Sasoones (AZ) has no rows on/after ${AZ_CUTOFF} — keeping the intake tabs for those days`);
+      } catch (err) {
+        if (lastAzLeadRows && lastAzLeadRows.length) {
+          applyAzLeadSource(intakeSets, lastAzLeadRows);
+          console.warn(`[${new Date().toISOString()}] Sasoones (AZ) read failed (${err.message}) — keeping the last Sasoones (AZ) rows`);
+        } else {
+          console.warn(`[${new Date().toISOString()}] Sasoones (AZ) read failed (${err.message}) — keeping the intake tabs`);
+        }
+      }
     }
     if (trackerRes.status === 'fulfilled') {
       const trackers = trackerRes.value;
@@ -1140,4 +1229,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID };

@@ -130,9 +130,14 @@ function sasoonessRows(start, end) {
   const azOwn = azOwnRows.filter((r) => inRange(r.date, start, end)).reduce((a, r) => a + r.spend, 0);
   const azCost = partner(azLeads) + azOwn;
   // The Agency tab has no profit tile. Marketing Fee is the open invoice's 35% (or the
-  // pre-September contract when no invoice has started). Ad spend is what the client pays.
+  // pre-September contract when no invoice has started). Which invoice is open follows the
+  // same spend-down as the Sasooness page: own AZ ads plus the Lead Prosper / WAGENCY AZ
+  // share, through asOf, not just the dates on screen. Ad spend shown here stays the range's.
   const asOf = end || pacificToday();
-  const invoice = allTime || asOf >= math.AGENCY_INVOICE_FROM ? math.agencyInvoiceFee(azOwnRows, asOf) : null;
+  const invoiceLeads = (data.leads || []).filter((l) => programOfLead(l) === 'agency' && l.createdDate && l.createdDate <= asOf);
+  const invoicePartner = math.sharedCampaignSpend(invoiceLeads, data.walker, { floorAtSent: false, dateOf: (l) => l.createdDate });
+  const invoiceRows = azOwnRows.concat((invoicePartner.days || []).map((d) => ({ date: d.date, spend: d.deduct || 0 })));
+  const invoice = allTime || asOf >= math.AGENCY_INVOICE_FROM ? math.agencyInvoiceFee(invoiceRows, asOf) : null;
   const scheduleFee = invoice ? 0 : scheduleFeeBeforeSeptember(data.settings && data.settings.schedule, start, end);
   const azFee = invoice ? invoice.fee : scheduleFee;
   const azFeeMissing = !azFee;

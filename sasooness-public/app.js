@@ -11,48 +11,63 @@
   // second $75k payment) = $117,500.
   const AD_BUDGET_TOTAL = 117500;
   const AD_BUDGET_FROM = '2026-09-09';
-  // Agency (AZ) $75,000 invoices, spent down in order. Each invoice is 65% ad budget ($48,750)
-  // and a flat 35% marketing fee ($26,250) — the fee is 35% of the invoice TOTAL, never 35% of
-  // spend (35% of spend can't reach $26,250 on a $48,750 budget). Arizona's own campaign spend
-  // from AGENCY_INVOICE_FROM (incl. the W2 WA campaign's misrouted 11/7-11/12 spend, see
-  // WA_OWN_SPEND_FROM) draws down the first invoice; the day its $48,750 is used up, the next
-  // invoice starts the following day and any overspend carries into it. Rule from Mark,
-  // 2026-11-25: invoice 1 used up 11/11 ($49,119.75 Oct 1-Nov 11, $369.75 over); #1381 from 11/12.
-  const AGENCY_INVOICE_FROM = '2026-10-01';
-  const AGENCY_INVOICES = [
-    { label: 'Invoice 1', total: 75000 },
-    { label: 'Invoice #1381', total: 75000 },
-  ];
-  // Every invoice's state as of `asOf` (YYYY-MM-DD): when it started, when it was used up, what
-  // it has spent (including carry-over) and what's left. Invoices not started yet are omitted.
-  function agencyInvoices(asOf) {
-    const byDay = new Map();
+  // Agency (AZ) $75,000 invoices, spent down in order. The list and the close rule live in
+  // ClientMath so this page and /overview name the same invoice. Each is $48,750 ad budget and
+  // a flat $26,250 marketing fee (35% of the invoice total, never 35% of spend). A day's draw
+  // is Arizona's own campaign spend (including the W2 WA campaign's misrouted 11/7–11/12 spend;
+  // from WA_OWN_SPEND_FROM that campaign is Washington's) PLUS Sasooness's Lead Prosper /
+  // WAGENCY AZ share from partnerDeduction — the same two amounts the Ad Spend tile adds.
+  // The day $48,750 is used up, the next invoice starts the following day and the overspend
+  // carries in. Invoice #1367 fills Oct 1–Nov 11 ($49,119.75, $369.75 over). Invoice #1381
+  // fills Nov 12–Dec 14 (combined $48,955.15 + the $369.75 carry = $49,324.90, $574.90 over).
+  // Whop #00000023 starts Dec 15 and stays open, with a 188-lead target.
+  const AGENCY_INVOICE_FROM = ClientMath.AGENCY_INVOICE_FROM;
+  // Own ads and the Lead Prosper share, one row per amount, through `asOf`.
+  function agencyBudgetRows(asOf) {
+    const rows = [];
     for (const r of azOwnSpendRows()) {
-      if (r.date < AGENCY_INVOICE_FROM || r.date > asOf) continue;
-      byDay.set(r.date, (byDay.get(r.date) || 0) + r.spend);
+      if (!r.date || r.date < AGENCY_INVOICE_FROM || (asOf && r.date > asOf)) continue;
+      if (!(r.spend > 0)) continue;
+      rows.push({ date: r.date, spend: r.spend });
     }
-    const days = [...byDay.keys()].sort();
-    const out = [];
-    let i = 0, spent = 0, from = AGENCY_INVOICE_FROM, carried = 0;
-    const cur = () => AGENCY_INVOICES[Math.min(i, AGENCY_INVOICES.length - 1)];
-    for (const d of days) {
-      spent += byDay.get(d);
-      const budget = cur().total * (1 - MARKETING_FEE_SHARE);
-      if (spent >= budget && i < AGENCY_INVOICES.length - 1) {
-        out.push({ ...cur(), index: i, from, usedUpOn: d, carriedIn: carried, spent, budget, left: budget - spent, fee: cur().total * MARKETING_FEE_SHARE });
-        carried = spent - budget; spent = carried; i++;
-        from = toISO(addDays(new Date(d + 'T00:00:00'), 1));
-      }
+    const leads = state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate && l.createdDate >= AGENCY_INVOICE_FROM && (!asOf || l.createdDate <= asOf));
+    for (const d of partnerDeduction(leads).days) {
+      if (!d.date || !(d.deduct > 0)) continue;
+      rows.push({ date: d.date, spend: d.deduct });
     }
-    const budget = cur().total * (1 - MARKETING_FEE_SHARE);
-    if (asOf >= from) out.push({ ...cur(), index: i, from, usedUpOn: null, carriedIn: carried, spent, budget, left: budget - spent, fee: cur().total * MARKETING_FEE_SHARE });
-    return out;
+    return rows;
+  }
+  // Every invoice's state as of `asOf` (YYYY-MM-DD). Invoices not started yet are omitted.
+  function agencyInvoices(asOf) {
+    return ClientMath.agencyInvoices(agencyBudgetRows(asOf), asOf);
   }
   // The invoice being spent down on `asOf` (null before AGENCY_INVOICE_FROM).
   function currentAgencyInvoice(asOf) {
     if (!asOf || asOf < AGENCY_INVOICE_FROM) return null;
     const list = agencyInvoices(asOf);
     return list[list.length - 1] || null;
+  }
+  function agencyInvoiceRanges() {
+    const today = toISO(pacificToday());
+    return ClientMath.agencyInvoiceRanges(agencyInvoices(today), today);
+  }
+  // The Agency (AZ) quick filter, when one is selected. Null on All time and on a custom range.
+  function selectedAgencyInvoice() {
+    const m = /^azinv(\d+)$/.exec(state.range.key || '');
+    if (!m) return null;
+    return (agencyInvoiceRanges()[Number(m[1]) - 1] || {}).invoice || null;
+  }
+  // Agency leads inside one invoice's window. An open invoice runs through today.
+  function agencyInvoiceLeadCount(inv) {
+    if (!inv) return 0;
+    const end = inv.usedUpOn || toISO(pacificToday());
+    let n = 0;
+    for (const l of state.leads) {
+      if (programOfLead(l) !== 'agency' || !l.createdDate) continue;
+      if (l.createdDate < inv.from || l.createdDate > end) continue;
+      n++;
+    }
+    return n;
   }
   // The 10/21 top-up is new money — the first $68,750 (9/9 + 9/21 tranches) must be spent down to
   // zero before any of it counts as "left." See fifoRemaining().
@@ -182,35 +197,46 @@
     }));
     return LoudrPacks.invoiceSpendShare(date, inv.invoiceNumber, counts, ranges);
   }
-  // The invoice quick filters only appear on the PPL (WA) tab. They sit at the top of the
-  // dropdown, one option per invoice, and are rebuilt on every render so a newly opened
-  // invoice shows up without a reload.
-  function syncInvoiceOptions() {
+  // Invoice quick filters sit at the top of the dropdown and are rebuilt every render.
+  // PPL (WA) uses inv1, inv2, … Agency (AZ) uses azinv1, azinv2, … Only the tab you're on
+  // keeps its group, so the two lists never share a value or overwrite each other.
+  function upsertInvoiceGroup(attr, show, label, rangesFn, keyRe) {
     const sel = $('#quick-range');
-    let group = sel.querySelector('optgroup[data-invoices]');
-    if (state.filters.program !== 'ppl') {
+    let group = sel.querySelector('optgroup[' + attr + ']');
+    if (!show) {
       if (group) group.remove();
-      if (/^inv\d+$/.test(state.range.key)) state.range.key = 'custom';
-    } else {
-      if (!group) { group = document.createElement('optgroup'); group.label = 'PPL (WA) invoices'; group.dataset.invoices = '1'; }
+      if (keyRe.test(state.range.key || '')) state.range.key = 'custom';
+      return;
+    }
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = label;
+      group.setAttribute(attr, '1');
       const anchor = sel.querySelector('option[value="all"]');
       if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
       else sel.appendChild(group);
-      group.innerHTML = pplInvoiceRanges().map((r) => '<option value="' + r.key + '">' + escapeHtml(r.label) + '</option>').join('');
-      // The filling invoice's end is today. If that option is already selected, move the
-      // applied range with it so a refresh picks up leads that arrived since the last visit.
-      const selected = /^inv(\d+)$/.exec(state.range.key || '');
-      if (selected) {
-        const live = pplInvoiceRanges()[Number(selected[1]) - 1];
-        if (live && (state.range.start !== live.start || state.range.end !== live.end)) {
-          state.range.start = live.start;
-          state.range.end = live.end;
-          const startEl = $('#range-start'), endEl = $('#range-end');
-          if (startEl) startEl.value = live.start || '';
-          if (endEl) endEl.value = live.end || '';
-        }
+    }
+    const ranges = rangesFn();
+    group.innerHTML = ranges.map((r) => '<option value="' + r.key + '">' + escapeHtml(r.label) + '</option>').join('');
+    // The open invoice's end is today. If that option is already selected, move the
+    // applied range with it so a refresh picks up leads that arrived since the last visit.
+    const selected = keyRe.exec(state.range.key || '');
+    if (selected) {
+      const live = ranges[Number(selected[1]) - 1];
+      if (live && (state.range.start !== live.start || state.range.end !== live.end)) {
+        state.range.start = live.start;
+        state.range.end = live.end;
+        const startEl = $('#range-start'), endEl = $('#range-end');
+        if (startEl) startEl.value = live.start || '';
+        if (endEl) endEl.value = live.end || '';
       }
     }
+  }
+  function syncInvoiceOptions() {
+    const program = state.filters.program;
+    upsertInvoiceGroup('data-invoices', program === 'ppl', 'PPL (WA) invoices', pplInvoiceRanges, /^inv(\d+)$/);
+    upsertInvoiceGroup('data-az-invoices', program === 'agency', 'Agency (AZ) invoices', agencyInvoiceRanges, /^azinv(\d+)$/);
+    const sel = $('#quick-range');
     const opt = sel.querySelector('option[value="' + state.range.key + '"]');
     sel.value = opt ? state.range.key : 'custom';
   }
@@ -465,6 +491,8 @@
       case 'lastweek': { const lastMon = addDays(mondayOf(today), -7); const lastSun = addDays(lastMon, 6); return { start: toISO(lastMon), end: toISO(lastSun) }; }
       case 'all': return { start: null, end: null };
       default: {
+        const az = /^azinv(\d+)$/.exec(key);
+        if (az) { const r = agencyInvoiceRanges()[Number(az[1]) - 1]; return r ? { start: r.start, end: r.end } : { start: null, end: null }; }
         const inv = /^inv(\d+)$/.exec(key);
         if (inv) { const r = pplInvoiceRanges()[Number(inv[1]) - 1]; return r ? { start: r.start, end: r.end } : { start: null, end: null }; }
         const m = /^(\d{4})-(\d{2})$/.exec(key);
@@ -927,8 +955,10 @@
         return from > to ? 0 : combinedAgencySpend(from, to);
       };
       const spendTranche1 = windowSpend(AD_BUDGET_FROM, AD_TRANCHE1_END);
-      // From 10/1 on, the fee and budget are the current $75k invoice's (see agencyInvoices).
-      const inv = currentAgencyInvoice(budgetTo);
+      // From 10/1 on, the fee and budget are one $75k invoice's (see agencyInvoices).
+      // An Agency invoice filter shows that invoice. All time, and every other range,
+      // shows the invoice still open on the range's end (today, when no end is picked).
+      const inv = selectedAgencyInvoice() || currentAgencyInvoice(budgetTo);
       const fee = inv ? inv.fee : feeBeforeSept + spendTranche1 * 0.375;
       const shortD = (iso) => Number(iso.slice(5, 7)) + '/' + Number(iso.slice(8, 10));
       const invFeeNote = inv ? inv.label + ' (from ' + shortD(inv.from) + ') · 35% of ' + money(inv.total) : 'monthly fee from the contract';
@@ -936,8 +966,17 @@
       const totalCost = totalSpend + fee;
       const cpcWithFee = signed > 0 && costsMeaningful && contractOk ? totalCost / signed : 0;
       const dash = '—';
+      // Invoice 3's 188-lead target. The count is that invoice's own leads, so All time
+      // still shows the ongoing cycle's progress next to the all-time total.
+      const capCount = inv && inv.leadCap ? agencyInvoiceLeadCount(inv) : null;
+      const capText = capCount == null ? '' : (
+        capCount.toLocaleString('en-US') + ' / ' + inv.leadCap.toLocaleString('en-US') + ' target'
+        + (capCount === total ? '' : ' · ' + inv.label)
+      );
+      const rejectedText = rejected ? rejected.toLocaleString('en-US') + ' rejected' : '';
+      const leadSub = [capText, rejectedText].filter(Boolean).join(' · ');
       tiles = [
-        ['leads', 'Total Leads', total.toLocaleString('en-US'), rejected ? rejected.toLocaleString('en-US') + ' rejected' : '', 'Click to clear the filters'],
+        ['leads', 'Total Leads', total.toLocaleString('en-US'), leadSub, 'Click to clear the filters'],
         ['', 'Cost / Lead', cpl ? money(cpl) : dash, costsMeaningful ? 'ad spend ÷ leads' : noSplit, ''],
         ['signed', 'Signed', signed.toLocaleString('en-US'), 'signed up in this range, referrals excluded', 'Click to show only signed cases'],
         ['', 'Referrals', referralCount.toLocaleString('en-US'), 'marked referral, or a known AZ referral', ''],
@@ -1531,15 +1570,17 @@
       const partner = partnerDeduction(state.leads.filter((l) => programOfLead(l) === 'agency' && l.createdDate >= from && l.createdDate <= to)).total;
       return own + partner;
     };
-    const adBudgetLeft = currentAgencyInvoice(budgetTo) ? currentAgencyInvoice(budgetTo).left : AD_BUDGET_TOTAL - combinedAgencySpend(AD_BUDGET_FROM, budgetTo);
+    // The invoice open on the window's end. Its left already includes own AZ ads and the
+    // Lead Prosper / WAGENCY AZ share, the same pair the Ad Spend tile adds.
+    const openInv = currentAgencyInvoice(budgetTo);
+    const adBudgetLeft = openInv ? openInv.left : AD_BUDGET_TOTAL - combinedAgencySpend(AD_BUDGET_FROM, budgetTo);
     const AD_TRANCHE1_END = '2026-10-08';
     const windowSpend = (winFrom, winTo) => {
       const from = win.start && win.start > winFrom ? win.start : winFrom;
       const to = winTo < budgetTo ? winTo : budgetTo;
       return from > to ? 0 : combinedAgencySpend(from, to);
     };
-    const winInv = currentAgencyInvoice(win.end);
-    const fee = winInv ? winInv.fee : feeBeforeSept + windowSpend(AD_BUDGET_FROM, AD_TRANCHE1_END) * 0.375;
+    const fee = openInv ? openInv.fee : feeBeforeSept + windowSpend(AD_BUDGET_FROM, AD_TRANCHE1_END) * 0.375;
     const totalCost = totalSpend + fee;
     return {
       'Total Leads': total, 'Signed Cases': signed, 'Conversion Rate': total ? (signed / total) * 100 : 0, 'Rejected': rejected,

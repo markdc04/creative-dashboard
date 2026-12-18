@@ -9,6 +9,7 @@
 // single always-current snapshot; the live dashboard remains the source of truth for that.
 const { writeSheetTab, upsertLineChart, setBasicFilter, boldRows } = require('./sheet-writer');
 const { programOfLead, programOfSigned } = require('./sasooness-public/program');
+const { waExportLabel } = require('./sasooness');
 const { exclusionOf } = require('./sasooness-public/replacements');
 const math = require('./shared/client-math');
 
@@ -24,10 +25,10 @@ const SHEET_IDS = {
 const PPL_PRICE_PER_LEAD = 425;
 const SYNC_INTERVAL_MS = 5 * 60 * 1000;
 
-// Signed is Status alone — SubStatus never carries a real signed marker (confirmed against the
-// live Lead Tracker sheet, 2026-11-04).
-function isSignedStatus(s) { return /^(signed|retained|active client)$/i.test((s || '').trim()); }
-function isSignedCase(l) { return isSignedStatus(l.status); }
+// Lead Tracker's signed marker is "Signed Up" (Status, and SubStatus on a referred case).
+// The old exact "signed" match never counted those rows, so the Live Export signed total stayed 0.
+function isSignedStatus(s) { return /^(signed(?: up)?|retained|active client)$/i.test((s || '').trim()); }
+function isSignedCase(l) { return isSignedStatus(l && l.status) || isSignedStatus(l && l.subStatus); }
 // Lead membership is programOfLead (the WA intake channel). Signed cases in the summary use
 // programOfSigned, so an LS045 Washington case that missed those tabs still counts as signed.
 function money(n) { return '$' + (Math.round(n * 100) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
@@ -139,7 +140,7 @@ function buildLeadDetailRows(leads) {
       if (isSignedCase(l)) signedRowIndices.push(rows.length - 1);
       rows.push([
         l.createdDate || '', l.name || '', l.email || '', l.phone || '', l.contactMethod || '', l.status || '',
-        o.campaignName || l.campaign || '', o.adName || '', o.contactSource || '', l.channel || '',
+        o.campaignName || l.campaign || '', o.adName || '', o.contactSource || l.contactSource || '', waExportLabel(l) || l.channel || '',
       ]);
     });
   return { rows, signedRowIndices };
@@ -215,28 +216,53 @@ async function syncLeadDetailTab(sheetTitle, { rows, signedRowIndices }) {
     .catch((err) => console.error(`[${new Date().toISOString()}] bold formatting failed (${sheetTitle}):`, err.message));
 }
 
+// A header-only detail tab, or a snapshot whose poll lost a source, must not replace a
+// populated Live Export. Downstream IMPORTRANGE reads that gap as 0 delivered leads.
+function snapshotWritable(data) {
+  return !!(data && !data.partial && data.leads && data.leads.length);
+}
+function detailRowsWritable(rows) {
+  return Array.isArray(rows) && rows.length > 1;
+}
+
 let lastSyncAt = 0;
 let inFlight = null;
 async function syncSasoonessSheet(data) {
+  if (!snapshotWritable(data)) {
+    console.warn(`[${new Date().toISOString()}] sasooness sheet sync skipped — empty or partial lead snapshot`);
+    return;
+  }
   if (Date.now() - lastSyncAt < SYNC_INTERVAL_MS) return;
   if (inFlight) return inFlight;
   lastSyncAt = Date.now();
   inFlight = (async () => {
     const pplLeads = data.leads.filter((l) => programOfLead(l) === 'ppl');
     const agencyLeads = data.leads.filter((l) => programOfLead(l) === 'agency');
-    await Promise.all([
-      writeSheetTab(SPREADSHEET_ID, 'PPL Summary', buildSummaryRows(pplLeads, 'ppl', data)),
-      writeSheetTab(SPREADSHEET_ID, 'Agency Summary', buildSummaryRows(agencyLeads, 'agency', data)),
-      syncLeadDetailTab('PPL Lead Details', buildLeadDetailRows(pplLeads)),
-      syncLeadDetailTab('Agency Lead Details', buildLeadDetailRows(agencyLeads)),
-      // Weekly Trends columns: Week(0), Total Leads(1), Signed(2), Conversion Rate(3), Ad Spend(4)[, Revenue(5), Profit(6)]
-      syncTrendsTab('PPL Weekly Trends', buildWeeklyTrendsRows(pplLeads, 'ppl', data), [1, 2], [4, 5, 6]),
-      syncTrendsTab('Agency Weekly Trends', buildWeeklyTrendsRows(agencyLeads, 'agency', data), [1, 2], [4]),
-    ]);
+    const jobs = [];
+    const queueProgram = (leads, program, summaryTitle, detailTitle, trendTitle, leftCols, rightCols) => {
+      if (!leads.length) {
+        console.warn(`[${new Date().toISOString()}] sasooness sheet sync left ${summaryTitle} in place — this snapshot has 0 ${program} leads`);
+        return;
+      }
+      const detail = buildLeadDetailRows(leads);
+      if (!detailRowsWritable(detail.rows)) {
+        console.warn(`[${new Date().toISOString()}] sasooness sheet sync left ${detailTitle} in place — refusing a header-only write`);
+        return;
+      }
+      jobs.push(
+        writeSheetTab(SPREADSHEET_ID, summaryTitle, buildSummaryRows(leads, program, data)),
+        syncLeadDetailTab(detailTitle, detail),
+        syncTrendsTab(trendTitle, buildWeeklyTrendsRows(leads, program, data), leftCols, rightCols),
+      );
+    };
+    // Weekly Trends columns: Week(0), Total Leads(1), Signed(2), Conversion Rate(3), Ad Spend(4)[, Revenue(5), Profit(6)]
+    queueProgram(pplLeads, 'ppl', 'PPL Summary', 'PPL Lead Details', 'PPL Weekly Trends', [1, 2], [4, 5, 6]);
+    queueProgram(agencyLeads, 'agency', 'Agency Summary', 'Agency Lead Details', 'Agency Weekly Trends', [1, 2], [4]);
+    if (jobs.length) await Promise.all(jobs);
   })().catch((err) => {
     console.error(`[${new Date().toISOString()}] sasooness sheet sync failed:`, err.message);
   }).finally(() => { inFlight = null; });
   return inFlight;
 }
 
-module.exports = { syncSasoonessSheet, SPREADSHEET_ID };
+module.exports = { syncSasoonessSheet, SPREADSHEET_ID, isSignedStatus, isSignedCase, buildSummaryRows, buildLeadDetailRows, snapshotWritable, detailRowsWritable };

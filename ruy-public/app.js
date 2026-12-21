@@ -141,7 +141,7 @@
   function matchesSearch(l) {
     const q = state.search.trim().toLowerCase();
     if (!q) return true;
-    return [l.name, l.email, l.phone].some((v) => (v || '').toLowerCase().includes(q));
+    return [l.name, l.email, l.phone, l.leadId, l.pack].some((v) => (v || '').toLowerCase().includes(q));
   }
   function campaignOf(l) { return (l.origin && l.origin.campaignName) || NO_CAMPAIGN; }
   function leadsFor(skip, ignoreDate) {
@@ -182,12 +182,12 @@
       : '';
   }
 
-  // What Ruy's leads cost in the shared campaigns, day by day. A lead's cost lands on the day it
-  // was created: that day's campaign spend divided by every lead the campaign produced that day
-  // (Walker, Bryan and Ruy together), times the leads that went to Ruy that day.
-  // Same function the Overview uses (shared/client-math.js).
+  // What Ruy's leads cost in the shared campaigns. The cost lands on Date received: that day's
+  // campaign spend divided by every lead the campaign produced that day (Walker, Bryan and Ruy
+  // together), times the leads Ruy received that day. A day with no lead received is not charged.
+  // Same function the Overview uses (shared/client-math.js, dateOf = createdDate).
   function dailyDeduction(leads) {
-    return ClientMath.sharedCampaignSpend(leads, state.walker);
+    return ClientMath.sharedCampaignSpend(leads, state.walker, { dateOf: (l) => l.createdDate });
   }
 
   // ================= KPI row =================
@@ -240,7 +240,7 @@
       ['Conversion Rate', pct(conversionRate), 'signed ÷ leads'],
       ],
       [
-      ['Ad Spend', money(spend), 'Ruy’s share of the shared Texas campaigns'],
+      ['Ad Spend', money(spend), 'Ruy’s share of the shared Texas campaigns, on the day each lead was received'],
       ['Revenue', showMoney(revenue), ranged.revenueNote],
       ['Profit', showMoney(profit), margin == null ? 'revenue − ad spend' : pct(margin) + ' margin · revenue − ad spend'],
       ],
@@ -526,9 +526,9 @@
     $('#leads-empty').hidden = rows.length > 0;
     $('#leads-body').innerHTML = rows.map((l) => {
       const o = l.origin;
-      const cpl = o && o.campaignId ? cplByKey.get(o.campaignId + '|' + (o.walkerDate || l.createdDate)) : 0;
+      const cpl = o && o.campaignId ? cplByKey.get(o.campaignId + '|' + l.createdDate) : 0;
       return '<tr>' +
-        '<td><div class="name-cell">' + escapeHtml(l.name || '(no name)') + '</div><div class="email-cell">' + escapeHtml(l.email || l.phone || '') + '</div></td>' +
+        '<td><div class="name-cell">' + escapeHtml(l.name || '(no name)') + '</div><div class="email-cell">' + escapeHtml([l.leadId, l.email || l.phone || ''].filter(Boolean).join(' · ')) + '</div></td>' +
         '<td class="td-nowrap">' + escapeHtml(l.createdDate || dash) + '</td>' +
         '<td><span class="status-pill ' + statusClass(l.status) + '">' + escapeHtml(l.status) + '</span></td>' +
         '<td class="email-cell" title="' + escapeHtml([l.statusText, l.note].filter(Boolean).join(' · ')) + '">' + escapeHtml([l.statusText, l.note].filter(Boolean).join(' · ') || dash) + '</td>' +

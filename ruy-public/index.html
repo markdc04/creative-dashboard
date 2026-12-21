@@ -84,7 +84,7 @@
         <colgroup><col style="width:112px"><col><col style="width:150px"><col style="width:130px"><col style="width:130px"><col style="width:150px"><col style="width:170px"></colgroup>
         <thead>
           <tr class="head-labels">
-            <th>Date</th><th>Walker campaign</th><th class="th-num">Campaign ad spend that day</th><th class="th-num">All campaign leads that day (Walker + Bryan + Ruy)</th><th class="th-num">Sent to Ruy</th><th class="th-num">Cost per lead</th><th class="th-num">Ruy ad spend</th>
+            <th>Date received</th><th>Walker campaign</th><th class="th-num">Campaign ad spend that day</th><th class="th-num">All campaign leads that day (Walker + Bryan + Ruy)</th><th class="th-num">Received by Ruy</th><th class="th-num">Cost per lead</th><th class="th-num">Ruy ad spend</th>
           </tr>
           <tr class="head-formula">
             <th></th><th></th><th class="th-num">A</th><th class="th-num">B</th><th class="th-num">C</th><th class="th-num">A &divide; B</th><th class="th-num">A &divide; B &times; C</th>
@@ -93,7 +93,7 @@
         <tbody id="deduct-days-body"></tbody>
       </table>
     </div>
-    <p class="footnote footnote--inside">Every lead counts toward the day&rsquo;s cost per lead, whatever its status, and the day&rsquo;s total counts every lead the shared campaign produced for Walker, Bryan and Ruy &mdash; so Ruy is charged only his own share of that day&rsquo;s spend. The <strong>Ad Spend</strong> tile above is this table&rsquo;s total. Spend and lead counts cover the dates chosen above.</p>
+    <p class="footnote footnote--inside">Each row is a date a lead was received. Every lead counts toward that day&rsquo;s cost per lead, whatever its status, and the day&rsquo;s total counts every lead the shared campaign produced for Walker, Bryan and Ruy &mdash; so Ruy is charged only his own share of that day&rsquo;s spend. A day with campaign spend but no lead received is not in this table. The <strong>Ad Spend</strong> tile above is this table&rsquo;s total. Spend and lead counts cover the dates chosen above.</p>
   </div>
 
   <div class="chart-row">
@@ -137,14 +137,14 @@
     <div id="ad-empty" class="empty-msg" hidden>No leads in this range.</div>
   </div>
 
-  <p class="footnote">Ruy Mireles Law Firm&rsquo;s leads come out of the same shared Texas campaigns Walker runs, which also supply Bryan Rodriguez. <strong>Ad Spend</strong> is Ruy&rsquo;s share: each day&rsquo;s campaign spend &divide; every lead that campaign produced that day (Walker + Bryan + Ruy) &times; the leads sent to Ruy that day. Leads are matched to their campaign by email, phone, then name against Walker&rsquo;s PPL delivery log. Rows marked TEST in Ruy&rsquo;s sheet are left out everywhere, including the day&rsquo;s lead count. Pack 1 is closed: leads before Dec 8, 2026, 50 at $500. The current cycle started Dec 8, 2026 (order $25,000; the card charge was $25,750) and has <strong>no lead cap</strong>. <strong>Signed Cases</strong> is how many leads since that date are signed, toward a goal of 7. <strong>Revenue</strong> is pack 1 plus that $25,000 order when the dates include Dec 8 &mdash; not a price per lead. <strong>Budget Left</strong> is the order still tied to signed cases that have not come in yet. <strong>Profit</strong> is revenue minus Ruy&rsquo;s ad-spend share. Status is read from the sheet&rsquo;s Lead Status text (Signed / Rejected, otherwise Reviewing).</p>
+  <p class="footnote">Ruy Mireles Law Firm&rsquo;s leads are read from the pack tracker (every Pack tab; the column header is on row 5). A lead moved from one pack to another is counted once, on the pack it moved to. The leads come out of the same shared Texas campaigns Walker runs, which also supply Bryan Rodriguez. <strong>Ad Spend</strong> is Ruy&rsquo;s share on the <strong>Date received</strong>: that day&rsquo;s campaign spend &divide; every lead that campaign produced that day (Walker + Bryan + Ruy) &times; the leads Ruy received that day. A day with no lead received is not charged. Leads are matched to their campaign by email, phone, then name against Walker&rsquo;s PPL delivery log. Rows marked TEST are left out everywhere, including the day&rsquo;s lead count. Pack 1 is closed: leads before Dec 8, 2026, 50 at $500. The current cycle started Dec 8, 2026 (order $25,000; the card charge was $25,750) and has <strong>no lead cap</strong>. <strong>Signed Cases</strong> counts leads since that date whose Status is Signed, toward a goal of 7. <strong>Revenue</strong> is pack 1 plus that $25,000 order when the dates include Dec 8 &mdash; not a price per lead. <strong>Budget Left</strong> is the order still tied to signed cases that have not come in yet. <strong>Profit</strong> is revenue minus Ruy&rsquo;s ad-spend share. Status is the pack tracker&rsquo;s Status column (Signed, Not qualified, otherwise still in review).</p>
 
   <div class="panel panel--secondary">
     <div class="panel-head">
       <h2 class="panel-title panel-title--secondary">Lead Details</h2>
       <div class="search-box">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="search" type="text" placeholder="Search name, email, phone&hellip;">
+        <input id="search" type="text" placeholder="Search name, email, phone, lead id&hellip;">
       </div>
     </div>
     <div class="status-chips" id="status-chips"></div>
@@ -152,7 +152,7 @@
       <table>
         <colgroup><col><col style="width:100px"><col style="width:110px"><col><col style="width:170px"><col style="width:180px"><col style="width:200px"><col style="width:70px"></colgroup>
         <thead>
-          <tr><th>Name</th><th>Created</th><th>Status</th><th>Note</th><th>Contact Source</th><th>Campaign</th><th>Ad</th><th class="th-num">CPL</th></tr>
+          <tr><th>Name</th><th>Received</th><th>Status</th><th>Note</th><th>Contact Source</th><th>Campaign</th><th>Ad</th><th class="th-num">CPL</th></tr>
         </thead>
         <tbody id="leads-body"></tbody>
       </table>

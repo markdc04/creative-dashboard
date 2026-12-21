@@ -79,11 +79,11 @@ function bryanRow(start, end) {
 
 function ruyRow(start, end) {
   let data;
-  try { data = ruy.getData(); } catch (err) { return missing('Ruy Mireles', 'Ruy CRM sheet', err.message, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' }); }
-  if (!data.updatedAt || !(data.leads || []).length) return missing('Ruy Mireles', 'Ruy CRM sheet', data.lastError, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' });
+  try { data = ruy.getData(); } catch (err) { return missing('Ruy Mireles', 'Ruy pack tracker', err.message, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' }); }
+  if (!data.updatedAt || !(data.leads || []).length) return missing('Ruy Mireles', 'Ruy pack tracker', data.lastError, { key: 'ruy', href: '/ruy/', state: 'TX', stateLabel: 'Texas' });
   const leads = data.leads.filter((l) => inRange(l.createdDate, start, end));
   const signed = leads.filter((l) => l.status === 'Signed');
-  const spend = math.sharedCampaignSpend(leads, data.walker).total;
+  const spend = ruy.campaignSpend(leads, data.walker).total;
   const figures = packConfig.ruyFigures(data.leads, { start, end });
   const spendMissing = !(data.walker.spendDaily || []).length && leads.length;
   const revenue = spendMissing ? null : figures.revenue;
@@ -96,8 +96,8 @@ function ruyRow(start, end) {
     costPerCase: signed.length ? spend / signed.length : null,
     orderOutsideRange: !!(figures.orderOutsideRange && revenue == null && !spendMissing),
     source: (tagged
-      ? 'Ruy dashboard · 1st Invoice is Pack 01 · 2nd Invoice counts signed cases toward 7, no lead cap · $25,000 order'
-      : 'Ruy dashboard · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order')
+      ? 'Ruy pack tracker · 1st Invoice is Pack 01 · 2nd Invoice counts signed cases toward 7, no lead cap · ad spend on Date received · $25,000 order'
+      : 'Ruy pack tracker · every Pack tab · ad spend on each lead’s Date received · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order')
       + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
     error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,
     updatedAt: data.updatedAt,

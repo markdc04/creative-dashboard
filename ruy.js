@@ -1,20 +1,31 @@
 // Ruy Mireles Law Firm — a PPL client like Bryan. Neither runs campaigns of their own: their leads
 // come out of the same shared Texas campaigns that Walker runs, and Walker's PPL delivery log
 // ("Walker PPL" tab) records every lead those campaigns produce for all three buyers (Walker,
-// Bryan and Ruy). Ruy's ad spend is his share of that: each day's campaign spend ÷ every lead the
-// campaign produced that day (all three buyers) × the leads that went to Ruy that day — the same
-// split bryan.js uses.
+// Bryan and Ruy). Ruy's ad spend is his share of that day's campaign, counted on the day the
+// lead was received (Date received in the pack tracker), not on a different day the form happened
+// to be logged. A day with campaign spend but no lead received that day is not charged.
 //
-// Ruy's own sheet: Date, Name, Email, Phone, Lead Status, Notes. Rows marked TEST (in Notes, Lead
-// Status or the name) are test submissions and aren't counted anywhere.
+// Leads are read from "Ruy Mireles – Client Lead Pack Tracker (Loudr)". Every tab named
+// "Pack NN …" is loaded (Pack 01 and Pack 02 today; a later pack is picked up from the workbook).
+// Each pack tab has a banner in rows 1–4 and the column header on row 5:
+//   Lead ID, Date received, Name, Phone, State, Case type, Status, Last contact, Notes
+// Status is the dropdown (New / Contacted / Qualified / Signed / Not qualified). Signed cases
+// follow that column. Notes are not a second status. Email, when the row has one, is in Notes
+// ("Email: name@host"). A lead moved between packs (P01-039 → P02-045) is kept once, on the
+// destination row, so the same person is not counted twice on the same date.
 //
-// This module does not slice leads into a pack. The current cycle starts Dec 8, 2026 and has no
-// lead cap; signed-case progress (7) and the $25,000 order live in shared/pack-config.js.
+// This module does not slice the current cycle into a 50-lead pack. The cycle starts Dec 8, 2026
+// and has no lead cap; signed-case progress (7) and the $25,000 order live in shared/pack-config.js.
 const { pickOrigin } = require('./origin-match');
-const { csvUrl, fetchText, parseCSV, toISODate, phone10 } = require('./csv-utils');
+const { csvUrl, fetchText, parseCSV, parseCSVRows, toISODate, phone10 } = require('./csv-utils');
 
-const CRM_DOC_ID = '10Krjcmnp9WBqxWneEoGHdsl974t6pKyXuspd56unQ0U';
-const CRM_GID = '0';
+const PACK_DOC_ID = '1v7FaR0Ej-1kS_uuEKKT7UMgKE5mwJDcIuu8Ya9cFy9I';
+// Used when the public workbook page cannot be read. Discovery adds any later Pack tab.
+const KNOWN_PACKS = [
+  { gid: '972045308', name: 'Pack 01 - Nov16' },
+  { gid: '63762675', name: 'Pack 02 - Dec11' },
+];
+const PACK_TAB_TTL_MS = 60 * 60 * 1000;
 
 const WALKER_DOC_ID = '1gjJLZH8O_xZ7AlIX0UXWMazZxF-qsk8aK-yYvwm_hJw';
 const WALKER_GID = '1067474187';
@@ -26,32 +37,38 @@ let cache = {
   leads: [], walkerLeadsDaily: [], spendDaily: [],
   campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(), updatedAt: null, lastError: null,
 };
+let packTabCache = null; // { at, tabs }
 
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
 const isTest = (...vals) => vals.some((v) => /\btest\b/i.test(v || ''));
 
-// "Lead Status" is a dropdown: Rejected, Chase, Client, or blank. Client is a signed case.
-// Notes use the same wording as Bryan: "signed" or "retained" (any case). "SENT RETAINER"
-// is a retainer sent, not a signature. "not retained", "DROPPED", and "trying to" do not count.
-function noteIsSigned(note) {
-  const n = note || '';
-  if (/\bdropped\b/i.test(n)) return false;
-  if (/\bnot\s+retained\b/i.test(n)) return false;
-  if (/trying to/i.test(n)) return false;
-  return /\bsigned\b/i.test(n) || /\bretained\b/i.test(n);
-}
-function classifyStatus(statusText, note) {
+// The pack tracker's Status dropdown is the signed/rejected decision. Notes can mention
+// "signed with another lawyer" on a Not qualified row, or "dropped?" on a Signed row; those
+// words do not override the dropdown.
+function classifyPackStatus(statusText) {
   const s = (statusText || '').trim();
-  if (/^client$/i.test(s)) return 'Signed';
-  // A Rejected dropdown value stays rejected even when the note mentions signing someone up.
-  if (/reject|declin|not a case|no case|dead|bad lead/i.test(s)) return 'Rejected';
-  if (noteIsSigned(note)) return 'Signed';
-  if (/\bsign/i.test(s) && !/not signed|trying to/i.test(s)) return 'Signed';
+  if (/^signed$/i.test(s)) return 'Signed';
+  if (/not\s*qualified|reject|declin|not a case|no case|dead|bad lead/i.test(s)) return 'Rejected';
   return 'Reviewing';
 }
 
+function emailFromNote(note) {
+  const m = /email:\s*([^\s,|;]+@[^\s,|;]+)/i.exec(note || '');
+  return m ? m[1].toLowerCase() : '';
+}
+
+// "Moved to Pack 02 as P02-045" — the source row. The destination is kept.
+function movedDestinationId(note) {
+  const text = note || '';
+  const asId = /moved\s+to\b[^|\n]*?\bas\s+(P\d+-\d+)/i.exec(text);
+  if (asId) return asId[1].toUpperCase();
+  const paren = /moved\s+to\b[^|\n]*?\((P\d+-\d+)\)/i.exec(text);
+  return paren ? paren[1].toUpperCase() : '';
+}
+
 // Same rule as Bryan: a "duplicate" note is dropped, and so is a later row with the same
-// email or phone. The noted duplicate does not become the kept row.
+// email or phone. Call this after moved-lead sources are removed, so the destination row
+// (the current status) is the one that survives a shared phone.
 function noteSaysDuplicate(note) { return /duplicate/i.test(note || ''); }
 function withoutDuplicateLeads(leads) {
   const seenEmail = new Set();
@@ -69,23 +86,62 @@ function withoutDuplicateLeads(leads) {
   return kept;
 }
 
-function parseLeads(csv) {
-  return parseCSV(csv)
-    .map((r) => {
-      const statusText = (r['Lead Status'] || '').trim();
-      const note = (r['Notes'] || '').trim();
-      return {
-        name: (r['Name'] || '').trim(),
-        email: (r['Email'] || '').trim().toLowerCase(),
-        phone: (r['Phone'] || '').trim(),
-        createdDate: toISODate(r['Date']),
-        statusText,
-        status: classifyStatus(statusText, note),
-        note,
-        test: isTest(note, statusText, r['Name']),
-      };
-    })
-    .filter((l) => l.createdDate && (l.name || l.email));
+function dedupePackLeads(leads) {
+  const ids = new Set((leads || []).map((l) => String(l.leadId || '').toUpperCase()).filter(Boolean));
+  const withoutMoved = (leads || []).filter((l) => {
+    const dest = movedDestinationId(l.note);
+    return !(dest && ids.has(dest));
+  });
+  return withoutDuplicateLeads(withoutMoved);
+}
+
+// Header sits under the pack banner (row 5 on the current tabs). Find it by name so a taller
+// banner does not shift the columns.
+function findPackHeader(rows) {
+  for (let i = 0; i < (rows || []).length; i++) {
+    const cells = rows[i].map((c) => String(c || '').trim().toLowerCase());
+    if (cells[0] === 'lead id' && cells.includes('date received') && cells.includes('name') && cells.includes('status')) return i;
+  }
+  return -1;
+}
+
+function parsePackCsv(csv, meta) {
+  const rows = parseCSVRows(csv);
+  const headerAt = findPackHeader(rows);
+  if (headerAt < 0) return [];
+  const headers = rows[headerAt].map((h) => String(h || '').trim());
+  const col = (name) => headers.findIndex((h) => h.toLowerCase() === name.toLowerCase());
+  const iId = col('Lead ID');
+  const iDate = col('Date received');
+  const iName = col('Name');
+  const iPhone = col('Phone');
+  const iState = col('State');
+  const iCase = col('Case type');
+  const iStatus = col('Status');
+  const iNote = col('Notes');
+  const pack = (meta && (meta.name || meta.pack)) || '';
+  const gid = (meta && meta.gid) || '';
+  return rows.slice(headerAt + 1).map((r) => {
+    const leadId = String((r && r[iId]) || '').trim();
+    const statusText = String((r && r[iStatus]) || '').trim();
+    const note = String((r && r[iNote]) || '').trim();
+    const name = String((r && r[iName]) || '').trim();
+    return {
+      leadId,
+      pack,
+      gid,
+      name,
+      email: emailFromNote(note),
+      phone: String((r && r[iPhone]) || '').trim(),
+      state: iState >= 0 ? String((r && r[iState]) || '').trim() : '',
+      caseType: iCase >= 0 ? String((r && r[iCase]) || '').trim() : '',
+      createdDate: toISODate(r && r[iDate]),
+      statusText,
+      status: classifyPackStatus(statusText),
+      note,
+      test: isTest(note, statusText, name, leadId),
+    };
+  }).filter((l) => /^P\d+-\d+$/i.test(l.leadId) && l.createdDate && (l.name || l.email || l.phone));
 }
 
 function parseWalkerLog(csv) {
@@ -106,12 +162,19 @@ function parseWalkerLog(csv) {
 }
 
 // Where a lead came from in Walker's log: the row for that exact submission — email, phone or
-// name within 3 days of Ruy's date, same-day first, never a same-name row whose phone says it's
-// someone else (see origin-match.js).
+// name within 3 days of the date received, same-day first, never a same-name row whose phone
+// says it's someone else (see origin-match.js).
 function findOrigin(lead, walkerLog) {
   const w = pickOrigin(lead, walkerLog, { maxDays: 3 });
   if (!w) return null;
   return { campaignId: w.campaignId, campaignName: cache.campaignNames.get(w.campaignId) || '', adId: w.adId, adName: cache.adNames.get(w.adId) || '', contactSource: w.source, walkerDate: w.date };
+}
+
+// Ad spend is attributed to Date received. matchedCounts below stays on the Walker log date,
+// because that is the day the shared campaign's lead total is counted — Bryan's split reads it.
+function spendDate(lead) { return (lead && lead.createdDate) || ''; }
+function campaignSpend(leads, walker) {
+  return require('./shared/client-math').sharedCampaignSpend(leads, walker, { dateOf: spendDate });
 }
 
 // Called by the main server's poll with its per-day-per-ad Google rows, filtered to whichever
@@ -147,10 +210,45 @@ function matchedCounts(leads) {
   return m;
 }
 
+function packOrder(tab) {
+  const m = /(\d+)/.exec((tab && tab.name) || '');
+  return m ? Number(m[1]) : 999;
+}
+
+async function discoverPackTabs() {
+  if (packTabCache && Date.now() - packTabCache.at < PACK_TAB_TTL_MS) return packTabCache.tabs;
+  const html = await fetchText('https://docs.google.com/spreadsheets/d/' + PACK_DOC_ID + '/htmlview');
+  const tabs = [];
+  const re = /items\.push\(\{name: "((?:\\.|[^"\\])*)", pageUrl:[^}]*gid=(\d+)/g;
+  let m;
+  while ((m = re.exec(html))) {
+    const name = m[1].replace(/\\"/g, '"');
+    if (/^Pack\s+\d+/i.test(name)) tabs.push({ gid: m[2], name });
+  }
+  if (!tabs.length) throw new Error('no pack tabs in the workbook page');
+  packTabCache = { at: Date.now(), tabs };
+  return tabs;
+}
+
+async function packTabs() {
+  const byGid = new Map(KNOWN_PACKS.map((t) => [t.gid, { gid: t.gid, name: t.name }]));
+  try {
+    for (const t of await discoverPackTabs()) byGid.set(t.gid, t);
+  } catch (err) {
+    console.warn(`[${new Date().toISOString()}] Ruy pack tab list failed (${err.message}) — using the known packs`);
+  }
+  return [...byGid.values()].sort((a, b) => packOrder(a) - packOrder(b) || String(a.name).localeCompare(String(b.name)));
+}
+
 async function pollAll() {
   try {
-    const [crmCsv, walkerCsv, adNamesCsv] = await Promise.all([
-      fetchText(csvUrl(CRM_GID, CRM_DOC_ID)),
+    const tabs = await packTabs();
+    const known = new Set(KNOWN_PACKS.map((t) => t.gid));
+    const [packResults, walkerCsv, adNamesCsv] = await Promise.all([
+      Promise.all(tabs.map(async (tab) => {
+        try { return { tab, csv: await fetchText(csvUrl(tab.gid, PACK_DOC_ID)) }; }
+        catch (err) { return { tab, err }; }
+      })),
       fetchText(csvUrl(WALKER_GID, WALKER_DOC_ID)),
       fetchText(csvUrl('0', AD_NAMES_DOC_ID)).catch(() => null),
     ]);
@@ -159,11 +257,19 @@ async function pollAll() {
       for (const r of parseCSV(adNamesCsv)) { const id = (r['Ad ID'] || '').trim(); if (id && r['Ad Name']) adNames.set(id, r['Ad Name']); }
       cache.adNames = adNames;
     }
-    // A brand-new client sheet legitimately has only a few rows, so only a non-CSV response
-    // (sharing turned off → an HTML login page) is treated as broken.
-    if (!/^\s*Date,/i.test(crmCsv)) { console.warn(`[${new Date().toISOString()}] Ruy sheet looks broken — keeping last known-good`); return; }
-    const allRows = parseLeads(crmCsv);
-    const leads = withoutDuplicateLeads(allRows.filter((l) => !l.test));
+    const allRows = [];
+    for (const item of packResults) {
+      const ok = item.csv && findPackHeader(parseCSVRows(item.csv)) >= 0;
+      if (!ok) {
+        const why = item.err ? item.err.message : 'header not found';
+        console.warn(`[${new Date().toISOString()}] Ruy ${item.tab.name} (${item.tab.gid}) looks broken (${why})`);
+        if (known.has(item.tab.gid)) return;
+        continue;
+      }
+      allRows.push(...parsePackCsv(item.csv, item.tab));
+    }
+    const leads = dedupePackLeads(allRows.filter((l) => !l.test));
+    if (!leads.length) { console.warn(`[${new Date().toISOString()}] Ruy pack tracker had no leads — keeping last known-good`); return; }
     const walkerLog = parseWalkerLog(walkerCsv);
     // A test marked only in Ruy's sheet (Walker's log has no such flag) is dropped from the
     // shared campaign's lead count too, so it doesn't dilute the CPL.
@@ -235,4 +341,9 @@ function getData() {
 // out of the shared campaign's daily lead count too.
 function getTestKeys() { return cache.testKeys; }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getMatchedCounts, getTestKeys };
+module.exports = {
+  pollAll: require('./poll-schedule').singleFlight(pollAll),
+  updateGoogleSpend, getData, getMatchedCounts, getTestKeys,
+  parsePackCsv, findPackHeader, dedupePackLeads, classifyPackStatus,
+  campaignSpend, spendDate, KNOWN_PACKS, PACK_DOC_ID,
+};

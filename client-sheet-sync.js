@@ -39,12 +39,19 @@ const updatedStamp = () => 'Last updated ' + new Date().toLocaleString('en-US', 
 
 // Shared-campaign ad spend (Bryan/Ruy): each lead is charged its campaign-day's spend ÷ every lead
 // that campaign produced that day — same as dailyDeduction() in bryan-public/ruy-public app.js.
-function sharedDeduction(leads, walker, skip) {
+// Bryan charges the Walker-log day. Ruy passes spendDate so the charge lands on Date received.
+function chargeDate(l, dateOf) {
+  if (typeof dateOf === 'function') return dateOf(l) || '';
+  return (l.origin && l.origin.walkerDate) || l.createdDate;
+}
+function sharedDeduction(leads, walker, skip, dateOf) {
   const sent = new Map();
   for (const l of leads) {
     const o = l.origin;
     if (!o || !o.campaignId || !l.createdDate || (skip && skip(l))) continue;
-    const key = o.campaignId + '|' + (o.walkerDate || l.createdDate);
+    const date = chargeDate(l, dateOf);
+    if (!date) continue;
+    const key = o.campaignId + '|' + date;
     sent.set(key, (sent.get(key) || 0) + 1);
   }
   let total = 0;
@@ -61,13 +68,15 @@ function sharedDeduction(leads, walker, skip) {
 // The same deduction, one row per campaign-day — what the dashboard's "Daily ad spend deduction"
 // table shows: leads sent to this client, every lead the campaign produced that day, the day's
 // spend, the CPL, and what's charged to this client.
-function sharedDeductionDays(leads, walker, skip) {
+function sharedDeductionDays(leads, walker, skip, dateOf) {
   const sent = new Map();
   const adsOf = new Map(); // campaign-day -> Map(ad name -> leads)
   for (const l of leads) {
     const o = l.origin;
     if (!o || !o.campaignId || !l.createdDate || (skip && skip(l))) continue;
-    const key = o.campaignId + '|' + (o.walkerDate || l.createdDate);
+    const date = chargeDate(l, dateOf);
+    if (!date) continue;
+    const key = o.campaignId + '|' + date;
     sent.set(key, (sent.get(key) || 0) + 1);
     if (!adsOf.has(key)) adsOf.set(key, new Map());
     const ad = o.adName || o.adId || '(unknown ad)';
@@ -89,14 +98,14 @@ const SHARED_DAILY_HEADER = (who) => ['Date', 'Walker campaign', 'Campaign ad sp
 
 // Per-ad summary for Bryan/Ruy: each lead is charged its own campaign-day CPL, so an ad's spend is
 // the sum of what its leads cost — this month and all time.
-function sharedAdsTab(leads, walker, skip) {
+function sharedAdsTab(leads, walker, skip, dateOf) {
   const cplOf = new Map();
   const dayCpl = (campaignId, date) => {
     const k = campaignId + '|' + date;
     if (cplOf.has(k)) return cplOf.get(k);
     const spend = walker.spendDaily.filter((r) => r.campaignId === campaignId && r.date === date).reduce((a, r) => a + r.spend, 0);
     const dayLeads = walker.leadsDaily.filter((r) => r.campaignId === campaignId && r.date === date).reduce((a, r) => a + (r.leads || 0), 0);
-    const sentThatDay = leads.filter((l) => l.origin && l.origin.campaignId === campaignId && (l.origin.walkerDate || l.createdDate) === date && !(skip && skip(l))).length;
+    const sentThatDay = leads.filter((l) => l.origin && l.origin.campaignId === campaignId && chargeDate(l, dateOf) === date && !(skip && skip(l))).length;
     const all = Math.max(dayLeads, sentThatDay);
     const v = all > 0 ? spend / all : 0;
     cplOf.set(k, v);
@@ -109,7 +118,7 @@ function sharedAdsTab(leads, walker, skip) {
     const name = o.adName || o.adId || '(not traced to an ad)';
     if (!ads.has(name)) ads.set(name, { campaign: o.campaignName || '', mLeads: 0, mSigned: 0, mSpend: 0, leads: 0, signed: 0, spend: 0 });
     const a = ads.get(name);
-    const cost = o.campaignId && !(skip && skip(l)) ? dayCpl(o.campaignId, o.walkerDate || l.createdDate) : 0;
+    const cost = o.campaignId && !(skip && skip(l)) ? dayCpl(o.campaignId, chargeDate(l, dateOf)) : 0;
     const signed = l.status === 'Signed' ? 1 : 0;
     a.leads++; a.signed += signed; a.spend += cost;
     if (l.createdDate.slice(0, 7) === thisMonth) { a.mLeads++; a.mSigned += signed; a.mSpend += cost; }
@@ -196,7 +205,7 @@ function ruyMetrics(leads, walker, allLeads, range) {
   const total = leads.length;
   const signed = leads.filter((l) => l.status === 'Signed').length;
   const rejected = leads.filter((l) => l.status === 'Rejected').length;
-  const spend = sharedDeduction(leads, walker);
+  const spend = sharedDeduction(leads, walker, null, (l) => require('./ruy').spendDate(l));
   const figures = packConfig.ruyFigures(allLeads, range);
   const revenue = figures.revenue;
   const profit = revenue == null ? null : revenue - spend;
@@ -221,14 +230,14 @@ function ruySheets(data) {
     ['Budget Left', moneyOrDash(contract.budgetLeft)],
   ];
   const notes = {
-    'Ad Spend': "Ruy's share of the shared Texas campaigns",
+    'Ad Spend': "Ruy's share of the shared Texas campaigns on the Date received. A day with no lead received is not charged.",
     'Revenue': 'Pack 1 is $500 × leads before Dec 8, up to 50. The current cycle is the $25,000 order paid Dec 8, not a per-lead price.',
     'Profit': 'revenue − ad spend',
     'Client CPC': '$25,000 order ÷ signed cases since Dec 8',
     'Budget Left': '$25,000 × signed cases still needed ÷ 7. Leads are not capped.',
-    'Signed Cases': 'All time is signed cases since Dec 8 toward the goal of 7. A month is that month’s signed count.',
+    'Signed Cases': 'All time is leads since Dec 8 whose Status is Signed, toward the goal of 7. A month is that month’s signed count.',
     'Conversion Rate': 'signed ÷ leads',
-    'Total Leads': 'Every lead in the period. The cycle from Dec 8 is not capped at 50.',
+    'Total Leads': 'Every lead in the period from the pack tracker. A lead moved between packs is counted once. The cycle from Dec 8 is not capped at 50.',
   };
   const monthly = leads.length ? monthsBetween(leads.map((l) => l.createdDate).sort()[0].slice(0, 7), monthKeys().thisMonth) : [];
   return {
@@ -242,15 +251,19 @@ function ruySheets(data) {
       }),
       left: [1, 2], right: [4, 5, 6], money: [4, 5, 6, 7],
     },
-    daily: { header: SHARED_DAILY_HEADER('Ruy'), rows: sharedDeductionDays(leads, data.walker), money: [2, 5, 6], total: 6 },
-    ads: sharedAdsTab(leads, data.walker),
+    daily: {
+      header: ['Date received', 'Walker campaign', 'Campaign ad spend that day', 'All campaign leads that day (Walker + Bryan + Ruy)', 'Received by Ruy', 'Cost per lead', 'Ruy ad spend', 'Ads those leads came from'],
+      rows: sharedDeductionDays(leads, data.walker, null, (l) => require('./ruy').spendDate(l)),
+      money: [2, 5, 6], total: 6,
+    },
+    ads: sharedAdsTab(leads, data.walker, null, (l) => require('./ruy').spendDate(l)),
     leads: {
-      header: ['Date', 'Name', 'Email', 'Phone', 'Status', 'Lead Status (sheet)', 'Campaign', 'Ad', 'Contact Source', 'Notes'],
-      rows: leads.slice().sort((a, b) => b.createdDate.localeCompare(a.createdDate)).map((l) => {
+      header: ['Date received', 'Lead ID', 'Pack', 'Name', 'Email', 'Phone', 'State', 'Case type', 'Status', 'Status (sheet)', 'Campaign', 'Ad', 'Contact Source', 'Notes'],
+      rows: leads.slice().sort((a, b) => b.createdDate.localeCompare(a.createdDate) || String(a.leadId || '').localeCompare(String(b.leadId || ''))).map((l) => {
         const o = l.origin || {};
-        return [l.createdDate, l.name, l.email, l.phone, l.status, l.statusText || '', o.campaignName || '', o.adName || '', o.contactSource || '', l.note || ''];
+        return [l.createdDate, l.leadId || '', l.pack || '', l.name, l.email, l.phone, l.state || '', l.caseType || '', l.status, l.statusText || '', o.campaignName || '', o.adName || '', o.contactSource || '', l.note || ''];
       }),
-      statusCol: 4,
+      statusCol: 8,
     },
   };
 }

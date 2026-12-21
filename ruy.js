@@ -8,13 +8,18 @@
 // Ruy's own sheet: Date, Name, Email, Phone, Lead Status, Notes. Rows marked TEST (in Notes, Lead
 // Status or the name) are test submissions and aren't counted anywhere.
 //
-// This module does not slice leads into a pack. The current cycle starts Dec 8, 2026 and has no
-// lead cap; signed-case progress (7) and the $25,000 order live in shared/pack-config.js.
+// Invoice membership comes from the Ruy Mireles Lead Pack Tracker (Pack 01, Pack 02,
+// and any later Pack tab). shared/pack-config.js turns those tabs into invoices:
+// Pack 01 is the 1st Invoice, Pack 02 is the 2nd, and a new invoice opens after 7
+// signed cases or when the next pack tab is added. Leads with no tracker row keep
+// the Dec 8 cutoff inside pack-config until a tracker read succeeds.
 const { pickOrigin } = require('./origin-match');
-const { csvUrl, fetchText, parseCSV, toISODate, phone10 } = require('./csv-utils');
+const { csvUrl, fetchText, parseCSV, parseCSVRows, toISODate, phone10 } = require('./csv-utils');
+const packConfig = require('./shared/pack-config');
 
 const CRM_DOC_ID = '10Krjcmnp9WBqxWneEoGHdsl974t6pKyXuspd56unQ0U';
 const CRM_GID = '0';
+const PACK_DOC_ID = packConfig.ruy.trackerDocId;
 
 const WALKER_DOC_ID = '1gjJLZH8O_xZ7AlIX0UXWMazZxF-qsk8aK-yYvwm_hJw';
 const WALKER_GID = '1067474187';
@@ -24,7 +29,8 @@ const AD_NAMES_DOC_ID = '1u0jJNfvnWZQsBaC6lmn0vhabtNuwI1yS0WchV2WYnAs';
 
 let cache = {
   leads: [], walkerLeadsDaily: [], spendDaily: [],
-  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(), updatedAt: null, lastError: null,
+  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(),
+  packMembers: null, updatedAt: null, lastError: null,
 };
 
 function normName(v) { return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim(); }
@@ -147,6 +153,85 @@ function matchedCounts(leads) {
   return m;
 }
 
+function emailFromNote(note) {
+  const m = /email:\s*([^|\s,;]+)/i.exec(note || '');
+  if (!m) return '';
+  return m[1].toLowerCase().replace(/^<|>$/g, '').replace(/[),.;]+$/g, '');
+}
+
+// Pack tabs start with a banner. The lead table is the row whose first cell is "Lead ID".
+function parsePackSheet(title, csvText) {
+  const n = packConfig.ruyPackNumber(title);
+  const rows = parseCSVRows(csvText || '');
+  const headerAt = rows.findIndex((r) => String(r[0] || '').trim() === 'Lead ID');
+  if (n == null || headerAt < 0) return { n, title, leads: [] };
+  const header = rows[headerAt].map((h) => String(h || '').trim());
+  const leads = [];
+  for (const r of rows.slice(headerAt + 1)) {
+    const obj = {};
+    header.forEach((h, i) => { if (h) obj[h] = String(r[i] || '').trim(); });
+    const leadId = obj['Lead ID'] || '';
+    if (!/^P\d+-\d+$/i.test(leadId)) continue;
+    const note = obj.Notes || '';
+    if (packConfig.ruyMovedAway(note)) continue;
+    leads.push({
+      leadId,
+      createdDate: toISODate(obj['Date received']),
+      name: obj.Name || '',
+      email: emailFromNote(note),
+      phone: obj.Phone || '',
+      status: obj.Status || '',
+      signed: /^signed$/i.test(obj.Status || ''),
+      note,
+    });
+  }
+  return { n, title, leads };
+}
+
+function packTabsFromTitles(titles) {
+  const tabs = [];
+  const seen = new Set();
+  for (const [gid, title] of titles || []) {
+    if (packConfig.ruyPackNumber(title) == null || seen.has(String(gid))) continue;
+    seen.add(String(gid));
+    tabs.push({ gid: String(gid), title: String(title) });
+  }
+  tabs.sort((a, b) => packConfig.ruyPackNumber(a.title) - packConfig.ruyPackNumber(b.title));
+  return tabs;
+}
+
+// htmlview lists every tab, including a Pack 03 that does not exist yet. The
+// fallback gids cover Pack 01 and Pack 02 when that page cannot be read.
+async function discoverPackTabs() {
+  try {
+    const html = await fetchText('https://docs.google.com/spreadsheets/d/' + PACK_DOC_ID + '/htmlview');
+    const titles = [];
+    const re = /items\.push\(\{name: "([^"]+)", pageUrl:[^}]*gid=(\d+)/g;
+    let m;
+    while ((m = re.exec(html))) titles.push([m[2], m[1]]);
+    const tabs = packTabsFromTitles(titles);
+    if (tabs.length) return tabs;
+    throw new Error('no pack tabs in the workbook page');
+  } catch (err) {
+    console.warn(`[${new Date().toISOString()}] Ruy pack tabs could not be listed (${err.message}) — using Pack 01 and Pack 02`);
+    return packConfig.ruy.fallbackPackTabs.map((t) => ({ gid: t.gid, title: t.title }));
+  }
+}
+
+async function loadPackMembers() {
+  const tabs = await discoverPackTabs();
+  const sheets = await Promise.all(tabs.map(async (tab) => {
+    const csv = await fetchText(csvUrl(tab.gid, PACK_DOC_ID));
+    if (!csv || /^\uFEFF?\s*</.test(csv)) throw new Error(tab.title + ' was not a CSV');
+    return parsePackSheet(tab.title, csv);
+  }));
+  const packs = sheets.filter((p) => p.n >= 1 && p.leads.length);
+  if (!packs.some((p) => p.n === 1) || !packs.some((p) => p.n === 2)) {
+    throw new Error('Pack 01 and Pack 02 are both required');
+  }
+  return packConfig.ruyMembersFromInvoices(packConfig.ruyInvoicesFromPacks(packs));
+}
+
 async function pollAll() {
   try {
     const [crmCsv, walkerCsv, adNamesCsv] = await Promise.all([
@@ -197,7 +282,12 @@ async function pollAll() {
       leadsByDay.set(key, cur);
     }
 
-    cache.leads = withOrigin;
+    try {
+      cache.packMembers = await loadPackMembers();
+    } catch (err) {
+      console.warn(`[${new Date().toISOString()}] Ruy pack tracker (${err.message}) — keeping the last invoice tags`);
+    }
+    cache.leads = cache.packMembers ? packConfig.ruyApplyInvoices(withOrigin, cache.packMembers) : withOrigin;
     cache.walkerLeadsDaily = [...leadsByDay.values()];
     cache.usedCampaignIds = usedCampaignIds;
     cache.testKeys = testKeys;
@@ -226,7 +316,9 @@ function getData() {
     return { ...d, bryan, ruy, walker: Math.max(0, d.leads - bryan - ruy) };
   });
   return {
-    leads: cache.leads, walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
+    leads: cache.leads,
+    invoices: packConfig.ruyInvoiceSummary(cache.leads),
+    walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
     updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
@@ -235,4 +327,7 @@ function getData() {
 // out of the shared campaign's daily lead count too.
 function getTestKeys() { return cache.testKeys; }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getMatchedCounts, getTestKeys };
+module.exports = {
+  pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getMatchedCounts, getTestKeys,
+  parsePackSheet, packTabsFromTitles, emailFromNote,
+};

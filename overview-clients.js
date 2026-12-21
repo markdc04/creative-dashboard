@@ -88,13 +88,17 @@ function ruyRow(start, end) {
   const spendMissing = !(data.walker.spendDaily || []).length && leads.length;
   const revenue = spendMissing ? null : figures.revenue;
   const profit = revenue == null ? null : revenue - spend;
+  const tagged = (data.leads || []).some((l) => l.invoice >= 1);
   return pack({ revenue, cost: spendMissing ? null : spend, profit }, {
     key: 'ruy', name: 'Ruy Mireles', href: '/ruy/', state: 'TX', stateLabel: 'Texas', kind: 'PPL',
     leads: leads.length, signed: signed.length,
     costPerLead: leads.length ? spend / leads.length : null,
     costPerCase: signed.length ? spend / signed.length : null,
     orderOutsideRange: !!(figures.orderOutsideRange && revenue == null && !spendMissing),
-    source: 'Ruy dashboard · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order' + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
+    source: (tagged
+      ? 'Ruy dashboard · 1st Invoice is Pack 01 · 2nd Invoice counts signed cases toward 7, no lead cap · $25,000 order'
+      : 'Ruy dashboard · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order')
+      + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
     error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,
     updatedAt: data.updatedAt,
     detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),

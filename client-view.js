@@ -29,11 +29,16 @@ function isSignedCase(l) { return isSignedStatus(l.status) || isSignedStatus(l.s
 
 function simplifyLeads(leads, financials, opts) {
   const withProgram = !opts || opts.program !== false;
-  const rows = (leads || []).map((l) => ({
-    name: l.name || '', date: l.createdDate || '', status: isSignedCase(l) ? 'Signed' : (l.status || ''),
-    program: withProgram ? programOf(l.channel) : '',
-    reason: (l.status || '').toLowerCase().includes('reject') ? ((l.subStatus || l.note || '').trim() || '(no reason given)') : '',
-  }));
+  const rows = (leads || []).map((l) => {
+    const row = {
+      name: l.name || '', date: l.createdDate || '', status: isSignedCase(l) ? 'Signed' : (l.status || ''),
+      program: withProgram ? programOf(l.channel) : '',
+      reason: (l.status || '').toLowerCase().includes('reject') ? ((l.subStatus || l.note || '').trim() || '(no reason given)') : '',
+    };
+    // Ruy's client view filters by invoice membership. Other clients have no invoice.
+    if (l.invoice >= 1) row.invoice = l.invoice;
+    return row;
+  });
   const total = rows.length;
   const signed = rows.filter((r) => r.status === 'Signed').length;
   return {

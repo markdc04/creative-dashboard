@@ -231,13 +231,13 @@ function ruySheets(data) {
   ];
   const notes = {
     'Ad Spend': "Ruy's share of the shared Texas campaigns on the Date received. A day with no lead received is not charged.",
-    'Revenue': 'Pack 1 is $500 × leads before Dec 8, up to 50. The current cycle is the $25,000 order paid Dec 8, not a per-lead price.',
+    'Revenue': '1st Invoice is Pack 01 at $500 per lead. 2nd Invoice is the $25,000 order, not a per-lead price. A later invoice has no order until one is booked.',
     'Profit': 'revenue − ad spend',
-    'Client CPC': '$25,000 order ÷ signed cases since Dec 8',
-    'Budget Left': '$25,000 × signed cases still needed ÷ 7. Leads are not capped.',
-    'Signed Cases': 'All time is leads since Dec 8 whose Status is Signed, toward the goal of 7. A month is that month’s signed count.',
+    'Client CPC': '$25,000 order ÷ signed cases on the open signed-case invoice',
+    'Budget Left': '$25,000 × signed cases still needed ÷ 7 on that invoice. Leads are not capped.',
+    'Signed Cases': 'All time is the open invoice’s signed cases toward 7. 2nd Invoice is Pack 02 until it reaches 7, then the next invoice opens. A month is that month’s signed count.',
     'Conversion Rate': 'signed ÷ leads',
-    'Total Leads': 'Every lead in the period from the pack tracker. A lead moved between packs is counted once. The cycle from Dec 8 is not capped at 50.',
+    'Total Leads': 'Every lead in the period from the pack tracker. A lead moved between packs is counted once. 2nd Invoice and later have no 50-lead cap.',
   };
   const monthly = leads.length ? monthsBetween(leads.map((l) => l.createdDate).sort()[0].slice(0, 7), monthKeys().thisMonth) : [];
   return {

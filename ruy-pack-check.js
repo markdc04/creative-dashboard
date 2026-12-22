@@ -115,4 +115,121 @@ assert.strictEqual(sheets.leads.header[0], 'Date received');
 assert.strictEqual(sheets.leads.header[1], 'Lead ID');
 assert.strictEqual(sheets.leads.statusCol, 8);
 
+// Invoices follow the packs. Untagged leads above still use the Dec 8 cutoff.
+// Once a lead carries its pack, Pack 01 is the 1st Invoice and Pack 02 is the
+// 2nd, including Billie on 12/06. A shared day is split by membership.
+const tagged = ruy.assignPackInvoices(leads);
+assert.strictEqual(tagged.find((l) => l.leadId === 'P01-020').invoice, 1);
+assert.strictEqual(tagged.find((l) => l.leadId === 'P01-038').invoice, 1);
+assert.strictEqual(tagged.find((l) => l.leadId === 'P02-045').invoice, 2);
+assert.strictEqual(tagged.find((l) => l.leadId === 'P02-001').invoice, 2);
+const taggedFigures = packConfig.ruyFigures(tagged, { invoice: 2 });
+assert.strictEqual(taggedFigures.cycleSigned, 2, 'Cindy and Billie are both on the 2nd Invoice');
+assert.strictEqual(taggedFigures.signedGoal, 7);
+assert.strictEqual(taggedFigures.pricePerLead, null);
+assert.strictEqual(packConfig.ruyFigures(tagged, { invoice: 1 }).pricePerLead, 500);
+assert.strictEqual(packConfig.ruyInvoiceGroupSelector(), 'optgroup[data-invoices]');
+
+function member(pack, n, date, opts) {
+  const o = opts || {};
+  const id = 'P' + String(pack).padStart(2, '0') + '-' + String(n).padStart(3, '0');
+  return {
+    leadId: id, pack: 'Pack 0' + pack, createdDate: date,
+    name: o.name || ('Lead ' + id),
+    email: o.email || (id.toLowerCase() + '@example.com'),
+    phone: String(4000000000 + pack * 1000 + n),
+    status: o.signed ? 'Signed' : 'Reviewing',
+    note: '',
+  };
+}
+const pack1 = [];
+for (let n = 1; n <= 50; n++) {
+  let date = '2026-11-20';
+  if (n === 39) date = '2026-12-06';
+  if (n >= 46) date = '2026-12-11';
+  pack1.push(member(1, n, date, {
+    signed: n === 20,
+    name: n === 39 ? 'Billie Wright Jr' : undefined,
+    note: n === 39 ? 'Moved to Pack 02 as P02-045' : '',
+  }));
+}
+pack1.find((l) => l.leadId === 'P01-039').note = 'Email: bjwright6400@gmail.com | Moved to Pack 02 as P02-045';
+const pack2 = [];
+const pack2Signed = new Set([1, 20, 33, 41, 45]);
+for (let n = 1; n <= 47; n++) {
+  let date = '2026-12-14';
+  if (n <= 2) date = '2026-12-11';
+  if (n === 45) date = '2026-12-06';
+  pack2.push(member(2, n, date, { signed: pack2Signed.has(n), name: n === 45 ? 'Billie Wright Jr' : undefined }));
+}
+const invoiceLeads = ruy.assignPackInvoices(ruy.dedupePackLeads(pack1.concat(pack2)));
+const inv = (n) => invoiceLeads.filter((l) => l.invoice === n);
+assert.strictEqual(inv(1).length, 49);
+assert.strictEqual(inv(1).filter((l) => l.status === 'Signed').length, 1);
+assert.strictEqual(inv(2).length, 47);
+assert.strictEqual(inv(2).filter((l) => l.status === 'Signed').length, 5);
+assert.strictEqual(inv(2).find((l) => l.leadId === 'P02-045').createdDate, '2026-12-06');
+assert.strictEqual(inv(1).filter((l) => l.createdDate === '2026-12-11').length, 5);
+assert.strictEqual(inv(2).filter((l) => l.createdDate === '2026-12-11').length, 2);
+for (const l of inv(1).filter((l) => l.createdDate === '2026-12-11')) l.origin = { campaignId: 'C', walkerDate: '2026-12-10' };
+for (const l of inv(2).filter((l) => l.createdDate === '2026-12-11')) l.origin = { campaignId: 'C', walkerDate: '2026-12-10' };
+invoiceLeads.find((l) => l.leadId === 'P02-045').origin = { campaignId: 'C', walkerDate: '2026-12-05' };
+const splitWalker = {
+  campaigns: [{ campaignId: 'C', name: 'Texas' }],
+  spendDaily: [
+    { campaignId: 'C', date: '2026-12-11', spend: 110 },
+    { campaignId: 'C', date: '2026-12-06', spend: 70 },
+  ],
+  leadsDaily: [
+    { campaignId: 'C', date: '2026-12-11', leads: 10 },
+    { campaignId: 'C', date: '2026-12-06', leads: 7 },
+  ],
+};
+assert.strictEqual(ruy.campaignSpend(inv(1), splitWalker).total, 55);
+assert.strictEqual(ruy.campaignSpend(inv(2), splitWalker).total, 32);
+const secondDays = ruy.campaignSpend(inv(2), splitWalker).days;
+assert.strictEqual(secondDays.find((d) => d.date === '2026-12-06').n, 1);
+assert.strictEqual(secondDays.find((d) => d.date === '2026-12-11').n, 2);
+
+function rollover(extra) {
+  const rows = [member(1, 1, '2026-11-16')].concat(extra.pack2 || []);
+  if (extra.pack3) rows.push(...extra.pack3);
+  return packConfig.ruyInvoiceSummary(ruy.assignPackInvoices(rows));
+}
+const ordered = [member(2, 45, '2026-12-06', { signed: true, name: 'Billie Wright Jr' })];
+for (let n = 1; n <= 6; n++) ordered.push(member(2, n, '2026-12-' + String(11 + n).padStart(2, '0'), { signed: true }));
+ordered.push(member(2, 8, '2026-12-20'));
+const overflow = rollover({ pack2: ordered });
+assert.deepStrictEqual(overflow.map((s) => s.number), [1, 2, 3]);
+assert.strictEqual(overflow[1].signed, 7);
+assert.strictEqual(overflow[1].leads, 7);
+assert.strictEqual(overflow[2].leads, 1);
+assert.strictEqual(overflow[2].label, '3rd Invoice');
+
+const viaTab = rollover({
+  pack2: pack2,
+  pack3: [member(3, 1, '2027-01-04'), member(3, 2, '2027-01-05', { signed: true })],
+});
+assert.deepStrictEqual(viaTab.map((s) => s.label), ['1st Invoice', '2nd Invoice', '3rd Invoice']);
+assert.strictEqual(viaTab[1].leads, 47);
+assert.strictEqual(viaTab[1].signed, 5);
+assert.strictEqual(viaTab[2].leads, 2);
+
+const fourth = [];
+for (let n = 1; n <= 15; n++) {
+  fourth.push(member(2, n, '2026-12-' + String(10 + n).padStart(2, '0'), { signed: n <= 14 }));
+}
+const fourthSummary = rollover({ pack2: fourth });
+assert.deepStrictEqual(fourthSummary.map((s) => s.number), [1, 2, 3, 4]);
+assert.strictEqual(fourthSummary[3].label, '4th Invoice');
+assert.strictEqual(fourthSummary[3].leads, 1);
+
+const fs = require('fs');
+for (const src of [fs.readFileSync('ruy-public/app.js', 'utf8'), fs.readFileSync('client-public/app.js', 'utf8')]) {
+  assert.ok(src.includes('ruyInvoiceGroupSelector'));
+  assert.ok(!src.includes('optgroup[[data-invoices]]'));
+}
+assert.ok(fs.readFileSync('server.js', 'utf8').includes("root === 'ruy-public'"));
+assert.ok(!fs.readFileSync('bryan-public/app.js', 'utf8').includes('ruyInvoiceGroupSelector'));
+
 console.log('ruy-pack-check ok');

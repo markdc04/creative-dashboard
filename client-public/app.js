@@ -46,7 +46,16 @@
     const get = (t) => Number(parts.find((p) => p.type === t).value);
     return new Date(get('year'), get('month') - 1, get('day'));
   }
+  function invoiceOfKey(key) {
+    const m = /^inv(\d+)$/.exec(key || '');
+    return m ? Number(m[1]) : null;
+  }
   function computeRange(key) {
+    const inv = scope === 'ruy' ? invoiceOfKey(key) : null;
+    if (inv && window.LoudrPacks) {
+      const row = LoudrPacks.ruyInvoiceSummary(state.leads).find((r) => r.number === inv);
+      return row ? { start: row.start || null, end: row.end || null } : { start: null, end: null };
+    }
     const today = pacificToday();
     switch (key) {
       case 'today': return { start: toISO(today), end: toISO(today) };
@@ -150,6 +159,42 @@
     render();
   }
 
+  // Ruy only. Other clients keep the plain date list. The Invoices group is
+  // found with ruyInvoiceGroupSelector (one pair of brackets).
+  function syncRuyInvoiceOptions() {
+    if (scope !== 'ruy') return;
+    const sel = $('#quick-range');
+    if (!sel || !window.LoudrPacks) return;
+    const selector = LoudrPacks.ruyInvoiceGroupSelector();
+    let group = sel.querySelector(selector);
+    const invoices = LoudrPacks.ruyInvoiceSummary(state.leads).filter((inv) => inv.leads > 0);
+    if (!invoices.length) {
+      if (group) group.remove();
+      return;
+    }
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = 'Invoices';
+      group.setAttribute('data-invoices', '1');
+      const anchor = sel.querySelector('option[value="all"]');
+      if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
+      else sel.appendChild(group);
+    }
+    group.innerHTML = invoices.map((inv) => '<option value="' + inv.key + '">' + escapeHtml(inv.label) + '</option>').join('');
+    const selected = invoiceOfKey(state.range.key);
+    if (selected) {
+      const live = invoices.find((inv) => inv.number === selected);
+      if (live && (state.range.start !== live.start || state.range.end !== live.end)) {
+        state.range.start = live.start || null;
+        state.range.end = live.end || null;
+        $('#range-start').value = live.start || '';
+        $('#range-end').value = live.end || '';
+      }
+    }
+    const opt = sel.querySelector('option[value="' + state.range.key + '"]');
+    sel.value = opt ? state.range.key : (state.range.key || 'all');
+  }
+
   async function fetchData() {
     try {
       // Carries ?view=client through so an admin previewing this page (via that flag) still gets
@@ -162,6 +207,7 @@
       state.weeks = d.weeks || null;
       if (scope === 'sasooness') buildSasoonessOptions();
       state.billing = d.billing || null;
+      if (scope === 'ruy') syncRuyInvoiceOptions();
       if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
     } catch (err) {
@@ -228,7 +274,11 @@
     $('#range-label').textContent = rangeLabel();
     renderSegmentTabs();
 
-    const inDateRange = state.leads.filter((l) => inRange(l.date) && (!state.program || l.program === state.program));
+    const ruyInvoice = scope === 'ruy' ? invoiceOfKey(state.range.key) : null;
+    const inDateRange = state.leads.filter((l) => {
+      if (ruyInvoice) return l.invoice === ruyInvoice && (!state.program || l.program === state.program);
+      return inRange(l.date) && (!state.program || l.program === state.program);
+    });
     $('#lead-count').textContent = inDateRange.length.toLocaleString('en-US');
 
     let tiles;
@@ -253,9 +303,11 @@
     const total = inDateRange.length;
     const signed = inDateRange.filter((l) => l.status === 'Signed').length;
     const conversionRate = total ? Math.round((signed / total) * 1000) / 10 : 0;
+    const ruySummary = scope === 'ruy' && window.LoudrPacks ? LoudrPacks.ruyInvoiceSummary(state.leads).find((r) => r.number === ruyInvoice) : null;
+    const ruyGoal = ruySummary && ruySummary.signedGoal ? ruySummary.signedGoal : null;
     tiles = [
-      ['Total Leads', total.toLocaleString('en-US'), ''],
-      ['Signed', signed.toLocaleString('en-US'), 'of ' + total.toLocaleString('en-US') + ' leads'],
+      ['Total Leads', total.toLocaleString('en-US'), ruyInvoice && !ruyGoal ? '1st Invoice' : (ruyGoal ? 'no lead cap' : '')],
+      ['Signed', ruyGoal ? (signed + ' / ' + ruyGoal) : signed.toLocaleString('en-US'), ruyGoal ? ((Math.max(0, ruyGoal - signed) === 0 ? 'Goal reached' : Math.max(0, ruyGoal - signed) + ' still needed') + ' · no lead cap') : ('of ' + total.toLocaleString('en-US') + ' leads')],
       ['Conversion Rate', pct(conversionRate), 'signed ÷ leads'],
     ];
     }

@@ -14,10 +14,12 @@
 // ("Email: name@host"). A lead moved between packs (P01-039 → P02-045) is kept once, on the
 // destination row, so the same person is not counted twice on the same date.
 //
-// This module does not slice the current cycle into a 50-lead pack. The cycle starts Dec 8, 2026
-// and has no lead cap; signed-case progress (7) and the $25,000 order live in shared/pack-config.js.
+// shared/pack-config.js turns those packs into invoices: Pack 01 is the 1st Invoice,
+// Pack 02 is the 2nd, and a new invoice opens after 7 signed cases or when the next
+// pack tab is added. Leads that have no pack tag keep the Dec 8 cutoff.
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, toISODate, phone10 } = require('./csv-utils');
+const packConfig = require('./shared/pack-config');
 
 const PACK_DOC_ID = '1v7FaR0Ej-1kS_uuEKKT7UMgKE5mwJDcIuu8Ya9cFy9I';
 // Used when the public workbook page cannot be read. Discovery adds any later Pack tab.
@@ -35,7 +37,8 @@ const AD_NAMES_DOC_ID = '1u0jJNfvnWZQsBaC6lmn0vhabtNuwI1yS0WchV2WYnAs';
 
 let cache = {
   leads: [], walkerLeadsDaily: [], spendDaily: [],
-  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(), updatedAt: null, lastError: null,
+  campaignNames: new Map(), adNames: new Map(), usedCampaignIds: new Set(), testKeys: new Set(),
+  updatedAt: null, lastError: null,
 };
 let packTabCache = null; // { at, tabs }
 
@@ -240,6 +243,37 @@ async function packTabs() {
   return [...byGid.values()].sort((a, b) => packOrder(a) - packOrder(b) || String(a.name).localeCompare(String(b.name)));
 }
 
+// Pack 01 is the 1st Invoice. Each later pack is the next invoice, and that
+// invoice splits again after every 7 signed cases. The lead list is already the
+// tracker, so this only stamps invoice numbers onto those rows.
+function assignPackInvoices(leads) {
+  const groups = new Map();
+  for (const l of leads || []) {
+    const n = packConfig.ruyPackNumber(l.pack);
+    if (!(n >= 1)) continue;
+    if (!groups.has(n)) groups.set(n, { n, title: l.pack, leads: [] });
+    groups.get(n).leads.push({
+      leadId: l.leadId,
+      createdDate: l.createdDate,
+      name: l.name,
+      email: l.email,
+      phone: l.phone,
+      note: l.note,
+      signed: l.status === 'Signed',
+    });
+  }
+  const invoices = packConfig.ruyInvoicesFromPacks([...groups.values()]);
+  const byId = new Map();
+  for (const inv of invoices) {
+    for (const row of inv.leads || []) byId.set(String(row.leadId).toUpperCase(), row);
+  }
+  return (leads || []).map((l) => {
+    const hit = byId.get(String(l.leadId || '').toUpperCase());
+    if (!hit) return Object.assign({}, l, { invoice: null, invoiceKind: null });
+    return Object.assign({}, l, { invoice: hit.invoice, invoiceKind: hit.kind });
+  });
+}
+
 async function pollAll() {
   try {
     const tabs = await packTabs();
@@ -303,7 +337,7 @@ async function pollAll() {
       leadsByDay.set(key, cur);
     }
 
-    cache.leads = withOrigin;
+    cache.leads = assignPackInvoices(withOrigin);
     cache.walkerLeadsDaily = [...leadsByDay.values()];
     cache.usedCampaignIds = usedCampaignIds;
     cache.testKeys = testKeys;
@@ -332,7 +366,9 @@ function getData() {
     return { ...d, bryan, ruy, walker: Math.max(0, d.leads - bryan - ruy) };
   });
   return {
-    leads: cache.leads, walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
+    leads: cache.leads,
+    invoices: packConfig.ruyInvoiceSummary(cache.leads),
+    walker: { campaigns, leadsDaily, spendDaily: cache.spendDaily },
     updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
@@ -345,5 +381,5 @@ module.exports = {
   pollAll: require('./poll-schedule').singleFlight(pollAll),
   updateGoogleSpend, getData, getMatchedCounts, getTestKeys,
   parsePackCsv, findPackHeader, dedupePackLeads, classifyPackStatus,
-  campaignSpend, spendDate, KNOWN_PACKS, PACK_DOC_ID,
+  campaignSpend, spendDate, assignPackInvoices, KNOWN_PACKS, PACK_DOC_ID,
 };

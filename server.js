@@ -793,7 +793,9 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/ruy-api/data') {
-    const data = wantsClientView ? clientView.simplifyLeads(ruy.getData().leads, null, { program: false }) : ruy.getData();
+    const full = ruy.getData();
+    const data = wantsClientView ? clientView.simplifyLeads(full.leads, null, { program: false }) : full;
+    if (wantsClientView) data.invoices = full.invoices || [];
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(withBilling(data, ['ruy'])));
     return;
@@ -879,10 +881,10 @@ const server = http.createServer((req, res) => {
     // stale script after the next deploy — short-lived but still cuts refetches when someone
     // bounces between dashboards within the same few minutes. Images/icons change far less often
     // and are safe to hold onto longer.
-    // /sasooness/, /km/ and /bryan/ serve two different apps at the same URLs (internal, or the
-    // client view when previewing/logged in as the client), so the browser must never reuse a
-    // cached copy there — a cached client app.js on the internal page crashes it, and vice versa.
-    const sharedUrl = root === 'client-public' || root === 'sasooness-public' || root === 'km-public' || root === 'bryan-public';
+    // /sasooness/, /km/, /bryan/ and /ruy/ serve two different apps at the same URLs (internal,
+    // or the client view when previewing/logged in as the client), so the browser must never
+    // reuse a cached copy there — a cached admin app.js on the client page crashes it, and vice versa.
+    const sharedUrl = root === 'client-public' || root === 'sasooness-public' || root === 'km-public' || root === 'bryan-public' || root === 'ruy-public';
     const cacheControl = rel === '/' ? 'no-cache'
       : sharedUrl ? 'no-store'
       : (ext === '.png' || ext === '.svg' || ext === '.ico') ? 'public, max-age=86400'

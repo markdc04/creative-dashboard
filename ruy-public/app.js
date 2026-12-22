@@ -6,9 +6,9 @@
   const COLOR_LEADS = '#3987e5';
   const COLOR_SIGNED = '#199e70';
   const CAMPAIGN_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
-  // Current cycle (from Dec 8, 2026): no lead cap, 7 signed cases, $25,000 order.
-  // Pack 1 (leads before that date) stays 50 leads at $500. Blank pack_leads and
-  // price_per_lead must not zero the order or divide the budget.
+  // Invoices follow the Lead Pack Tracker: Pack 01 is the 1st Invoice ($500 per
+  // lead). The 2nd Invoice and every later one have no lead cap and a goal of 7
+  // signed cases. Membership is the lead's invoice, not a start–end date.
 
   const NO_CAMPAIGN = 'Not traced to a campaign';
   const STATUSES = ['Signed', 'Rejected', 'Reviewing'];
@@ -38,7 +38,16 @@
     const get = (t) => Number(parts.find((p) => p.type === t).value);
     return new Date(get('year'), get('month') - 1, get('day'));
   }
+  function invoiceOfKey(key) {
+    const m = /^inv(\d+)$/.exec(key || '');
+    return m ? Number(m[1]) : null;
+  }
   function computeRange(key) {
+    const inv = invoiceOfKey(key);
+    if (inv && window.LoudrPacks) {
+      const row = LoudrPacks.ruyInvoiceSummary(state.leads).find((r) => r.number === inv);
+      return row ? { start: row.start || null, end: row.end || null } : { start: null, end: null };
+    }
     const today = pacificToday();
     switch (key) {
       case 'today': return { start: toISO(today), end: toISO(today) };
@@ -137,8 +146,10 @@
   function campaignOf(l) { return (l.origin && l.origin.campaignName) || NO_CAMPAIGN; }
   function leadsFor(skip, ignoreDate) {
     const f = state.filters;
+    const inv = invoiceOfKey(state.range.key);
     return state.leads.filter((l) => {
-      if (!ignoreDate && !inRange(l.createdDate)) return false;
+      if (inv) { if (l.invoice !== inv) return false; }
+      else if (!ignoreDate && !inRange(l.createdDate)) return false;
       if (f.status && skip !== 'status' && l.status !== f.status) return false;
       if (f.campaign && skip !== 'campaign' && campaignOf(l) !== f.campaign) return false;
       return true;
@@ -160,7 +171,9 @@
       '<button class="filter-chip" data-clear="' + name + '" title="Remove this filter">' + escapeHtml(filterLabel(name, v)) + '<span aria-hidden="true">&times;</span></button>'
     );
     if (state.range.key !== 'all') {
-      chips.push('<button class="filter-chip" data-clear="range" title="Remove this filter">Dates ' + escapeHtml(rangeLabel().replace('· ', '')) + '<span aria-hidden="true">&times;</span></button>');
+      const invoicePick = invoiceOfKey(state.range.key);
+      const text = rangeLabel().replace('· ', '');
+      chips.push('<button class="filter-chip" data-clear="range" title="Remove this filter">' + (invoicePick ? '' : 'Dates ') + escapeHtml(text) + '<span aria-hidden="true">&times;</span></button>');
     }
     const bar = $('#filter-bar');
     bar.hidden = chips.length === 0;
@@ -187,25 +200,42 @@
     const { total: spend } = dailyDeduction(leads);
     const cpl = total > 0 && spend > 0 ? spend / total : 0;
     const costPerCase = signed > 0 && spend > 0 ? spend / signed : 0;
-    // Cycle progress is the whole contract (leads since Dec 8, signed cases toward 7).
-    // It does not shrink when the date range changes, and it does not stop at 50 leads.
-    const contract = LoudrPacks.ruyFigures(state.leads, { start: null, end: null });
-    const ranged = LoudrPacks.ruyFigures(state.leads, state.range);
+    // The 7-signed-case goal is the open invoice (or the one picked in the dropdown).
+    // A date range does not shrink it. An invoice pick uses that invoice's own leads,
+    // including a Pack 02 lead whose date sits inside Pack 01.
+    const inv = invoiceOfKey(state.range.key);
+    const contract = LoudrPacks.ruyFigures(state.leads, inv ? { invoice: inv } : { start: null, end: null });
+    const ranged = inv ? contract : LoudrPacks.ruyFigures(state.leads, state.range);
     const revenue = ranged.revenue;
     const profit = revenue == null ? null : revenue - spend;
     const margin = revenue > 0 && profit != null ? (profit / revenue) * 100 : null;
-    const clientCpc = contract.cycleSigned > 0 ? contract.orderAmount / contract.cycleSigned : null;
+    const packView = contract.kind === 'pack';
+    const clientCpc = packView
+      ? contract.pricePerLead
+      : (contract.orderAmount && contract.cycleSigned > 0 ? contract.orderAmount / contract.cycleSigned : null);
     const dash = '—';
-    const still = contract.remainingCases === 0
-      ? 'Goal reached'
-      : contract.remainingCases + (contract.remainingCases === 1 ? ' signed case still needed' : ' signed cases still needed');
-
+    const still = !contract.signedGoal ? (contract.invoiceLabel || '')
+      : (contract.remainingCases === 0
+        ? 'Goal reached'
+        : contract.remainingCases + (contract.remainingCases === 1 ? ' signed case still needed' : ' signed cases still needed'));
+    const signedValue = contract.signedGoal ? (contract.cycleSigned + ' / ' + contract.signedGoal) : String(contract.cycleSigned);
+    const signedSub = contract.signedGoal
+      ? (still + ' · ' + contract.cycleLeads.toLocaleString('en-US') + ' leads' + (contract.invoiceLabel ? ' · no lead cap · ' + contract.invoiceLabel : ' since ' + contract.cycleStart))
+      : (still + (contract.pricePerLead ? ' · $' + contract.pricePerLead + ' per lead' : ''));
     const hasFilter = state.filters.status || state.filters.campaign;
+    const leadSub = hasFilter ? 'click to clear filters'
+      : (packView ? (contract.invoiceLabel + ' · $' + contract.pricePerLead + ' per lead')
+        : (inv ? 'no lead cap' : ((rejected ? rejected.toLocaleString('en-US') + ' rejected · ' : '') + (contract.invoiceLabel ? 'no lead cap' : 'no 50-lead cap'))));
+    const budgetSub = packView ? (contract.invoiceLabel + ' is closed')
+      : (contract.budgetLeft == null ? 'No order booked · no lead cap · price per lead blank'
+        : ('$' + contract.orderAmount.toLocaleString('en-US') + ' order · ' + contract.remainingCases + ' of ' + contract.signedGoal + ' signed cases left'));
+    const cpcSub = packView ? 'price per lead'
+      : (clientCpc ? ('what Ruy pays per case · $' + contract.orderAmount.toLocaleString('en-US') + ' order ÷ signed cases') : 'no order on this invoice');
     const tileRows = [
       [
-      ['Total Leads', total.toLocaleString('en-US'), hasFilter ? 'click to clear filters' : (rejected ? rejected.toLocaleString('en-US') + ' rejected · no 50-lead cap' : 'no 50-lead cap'), 'clear'],
+      ['Total Leads', total.toLocaleString('en-US'), leadSub, 'clear'],
       ['Cost / Lead', cpl ? money(cpl) : dash, 'ad spend ÷ leads'],
-      ['Signed Cases', contract.cycleSigned + ' / ' + contract.signedGoal, still + ' · ' + contract.cycleLeads.toLocaleString('en-US') + ' leads since ' + contract.cycleStart, 'signed'],
+      ['Signed Cases', signedValue, signedSub, 'signed'],
       ['Cost / Case', costPerCase ? money(costPerCase) : dash, signed ? 'ad spend ÷ signed cases in range' : 'no signed cases in range'],
       ['Conversion Rate', pct(conversionRate), 'signed ÷ leads'],
       ],
@@ -215,8 +245,8 @@
       ['Profit', showMoney(profit), margin == null ? 'revenue − ad spend' : pct(margin) + ' margin · revenue − ad spend'],
       ],
       [
-      ['Client CPC', showMoney(clientCpc), contract.cycleSigned ? 'what Ruy pays per case this cycle · $' + contract.orderAmount.toLocaleString('en-US') + ' order ÷ signed cases' : 'no signed cases this cycle yet'],
-      ['Budget Left', showMoney(contract.budgetLeft), '$' + contract.orderAmount.toLocaleString('en-US') + ' order · ' + contract.remainingCases + ' of ' + contract.signedGoal + ' signed cases left'],
+      ['Client CPC', showMoney(clientCpc), cpcSub],
+      ['Budget Left', showMoney(contract.budgetLeft), budgetSub],
       ],
     ];
     const tileHtml = ([label, value, sub, key]) =>
@@ -510,7 +540,43 @@
     }).join('');
   }
 
+  // Invoices sit under All time, same place as Sasooness. querySelector gets
+  // optgroup[data-invoices] from ruyInvoiceGroupSelector, with one pair of brackets.
+  function syncInvoiceOptions() {
+    const sel = $('#quick-range');
+    if (!sel || !window.LoudrPacks) return;
+    const selector = LoudrPacks.ruyInvoiceGroupSelector();
+    let group = sel.querySelector(selector);
+    const invoices = LoudrPacks.ruyInvoiceSummary(state.leads).filter((inv) => inv.leads > 0);
+    if (!invoices.length) {
+      if (group) group.remove();
+      return;
+    }
+    if (!group) {
+      group = document.createElement('optgroup');
+      group.label = 'Invoices';
+      group.setAttribute('data-invoices', '1');
+      const anchor = sel.querySelector('option[value="all"]');
+      if (anchor && anchor.nextSibling) sel.insertBefore(group, anchor.nextSibling);
+      else sel.appendChild(group);
+    }
+    group.innerHTML = invoices.map((inv) => '<option value="' + inv.key + '">' + escapeHtml(inv.label) + '</option>').join('');
+    const selected = invoiceOfKey(state.range.key);
+    if (selected) {
+      const live = invoices.find((inv) => inv.number === selected);
+      if (live && (state.range.start !== live.start || state.range.end !== live.end)) {
+        state.range.start = live.start || null;
+        state.range.end = live.end || null;
+        $('#range-start').value = live.start || '';
+        $('#range-end').value = live.end || '';
+      }
+    }
+    const opt = sel.querySelector('option[value="' + state.range.key + '"]');
+    sel.value = opt ? state.range.key : 'all';
+  }
+
   function render() {
+    syncInvoiceOptions();
     const leads = leadsFor();
     renderFilterBar();
     renderKpis(leads);

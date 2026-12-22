@@ -1,13 +1,23 @@
 // One line per prepaid pack or scheduled renewal. Delivered counts are not stored
 // here. They are computed from each dashboard's own leads.
 //
-// Ruy's first pack stays closed: 50 leads at $500, filled from leads before
-// Dec 8, 2026. The current cycle started that day (the second order). On
-// Dec 17 it stopped being another 50-lead pack. client_details leaves
-// pack_leads, price_per_lead, cap, and cap_period blank. Leads from the cycle
-// start keep counting with no cap, and the goal is 7 signed cases. Revenue for
-// the cycle is the $25,000 order, not a per-lead price. The card charge was
-// $25,750; the order value used for revenue and budget is $25,000.
+// Ruy's invoices follow the Ruy Mireles Lead Pack Tracker, not a date cutoff.
+// Pack 01 is the 1st Invoice (closed, $500 per lead, cap 50). Pack 02 is the
+// 2nd Invoice: no lead cap, 7 signed cases, and the $25,000 order (the card
+// charge was $25,750; revenue and budget use $25,000). client_details leaves
+// pack_leads, price_per_lead, cap, and cap_period blank.
+//
+// A signed-case invoice rolls to the next one once it holds 7 signed cases.
+// The lead that makes 7 stays on that invoice; later leads in the same pack
+// open the next invoice. A new Pack 03 (or later) tab is the next invoice
+// after the previous pack's last segment, so the 3rd Invoice appears either
+// because Pack 02 passed 7 signed cases or because a Pack 03 tab was added.
+// The same 7-signed-case split continues for the 4th Invoice and onward.
+//
+// Leads that have no tracker tag (the unit fixtures, or a poll before the
+// tracker loads) still use the old Dec 8, 2026 cutoff. That path is only a
+// fallback. Live leads are tagged in ruy.js, and a date window is not used
+// as a stand-in for invoice membership: Pack 01 and Pack 02 share days.
 (function (root, factory) {
   const api = factory();
   if (typeof module === 'object' && module.exports) module.exports = api;
@@ -26,6 +36,63 @@
     if (end && date > end) return false;
     return true;
   }
+  function normEmail(v) {
+    return String(v || '').trim().toLowerCase();
+  }
+  function phone10(v) {
+    const d = String(v || '').replace(/\D/g, '');
+    return d.length >= 10 ? d.slice(-10) : '';
+  }
+  function normName(v) {
+    return String(v || '').toLowerCase().replace(/[^a-z ]/g, '').replace(/\s+/g, ' ').trim();
+  }
+  function leadSeq(id) {
+    const m = /^P\d+-(\d+)$/i.exec(id || '');
+    return m ? Number(m[1]) : 0;
+  }
+  function byReceived(a, b) {
+    return String(a.createdDate || '').localeCompare(String(b.createdDate || ''))
+      || (leadSeq(a.leadId) - leadSeq(b.leadId))
+      || String(a.leadId || '').localeCompare(String(b.leadId || ''))
+      || String(a.email || '').localeCompare(String(b.email || ''))
+      || String(a.name || '').localeCompare(String(b.name || ''));
+  }
+  // "Moved to Pack 02 as P02-045" has left this pack. "moved from Pack 01" stays.
+  function ruyMovedAway(note) {
+    return /moved\s+to\s+pack\s*0*\d+/i.test(note || '');
+  }
+  function ruyInvoiceLabel(n) {
+    const v = n % 100;
+    const suffix = (v >= 11 && v <= 13) ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] || 'th');
+    return n + suffix + ' Invoice';
+  }
+  // The attribute selector for the Invoices optgroup. One pair of brackets.
+  function ruyInvoiceGroupSelector() {
+    return 'optgroup[data-invoices]';
+  }
+  function invoiceFromRange(range) {
+    if (!range) return null;
+    const direct = Number(range.invoice);
+    if (direct >= 1) return direct;
+    const m = /^inv(\d+)$/.exec(range.key || '');
+    return m ? Number(m[1]) : null;
+  }
+  function splitAtSignedGoal(leads, goal) {
+    const segments = [];
+    let cur = [];
+    let signed = 0;
+    for (const lead of leads) {
+      cur.push(lead);
+      if (lead.signed) signed++;
+      if (goal > 0 && signed >= goal) {
+        segments.push(cur);
+        cur = [];
+        signed = 0;
+      }
+    }
+    if (cur.length) segments.push(cur);
+    return segments;
+  }
   return {
     ruy: {
       orderAmount: 25000,
@@ -36,6 +103,13 @@
       // Closed pack only. Leads on or after cycleStart are not sliced into this.
       priorPacks: [
         { n: 1, size: 50, price: 500 },
+      ],
+      // Public Lead Pack Tracker. Tabs named "Pack 01 - Nov16" are discovered
+      // at poll time; these gids are only the fallback if that page is down.
+      trackerDocId: '1v7FaR0Ej-1kS_uuEKKT7UMgKE5mwJDcIuu8Ya9cFy9I',
+      fallbackPackTabs: [
+        { gid: '972045308', title: 'Pack 01 - Nov16' },
+        { gid: '63762675', title: 'Pack 02 - Dec11' },
       ],
     },
     bryan: {
@@ -127,14 +201,208 @@
       if (d == null || g == null || g <= 0) return null;
       return Math.max(0, Math.min(100, Math.round((d / g) * 100)));
     },
+    ruyMovedAway: ruyMovedAway,
+    ruyInvoiceLabel: ruyInvoiceLabel,
+    ruyInvoiceGroupSelector: ruyInvoiceGroupSelector,
+    // Pack tabs in number order. A title that is not "Pack NN …" is ignored.
+    ruyPackNumber: function (title) {
+      const m = /^Pack\s+0*(\d+)\b/i.exec(String(title || '').trim());
+      return m ? Number(m[1]) : null;
+    },
+    // `packs` is [{ n, title, leads }], already without rows that moved to another pack.
+    // Pack 1 is the 1st Invoice in full. Each later pack is the next invoice, and
+    // that invoice splits again after every 7 signed cases. Leads are ordered by
+    // the date they were received, then by pack id, so a lead dated before the
+    // 7th signed case stays even when its id was assigned later (P02-045).
+    ruyInvoicesFromPacks: function (packs) {
+      const goal = this.ruy.signedGoal;
+      const sorted = (packs || []).slice().sort((a, b) => a.n - b.n || String(a.title || '').localeCompare(String(b.title || '')));
+      const invoices = [];
+      let number = 1;
+      for (const pack of sorted) {
+        if (!pack || !(pack.n >= 1)) continue;
+        const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note)).slice().sort(byReceived);
+        if (pack.n === 1) {
+          invoices.push({
+            number: 1, kind: 'pack', pack: 1, signedGoal: null, leads: leads.map((l) => Object.assign({}, l, {
+              invoice: 1, kind: 'pack', signedGoal: null, pack: 1,
+            })),
+          });
+          number = 2;
+          continue;
+        }
+        if (!leads.length) continue;
+        if (number < pack.n) number = pack.n;
+        const segments = splitAtSignedGoal(leads, goal);
+        for (const seg of segments) {
+          const signed = seg.filter((l) => l.signed).length;
+          const kind = 'signed-cases';
+          invoices.push({
+            number, kind, pack: pack.n, signedGoal: goal, open: signed < goal,
+            leads: seg.map((l) => Object.assign({}, l, {
+              invoice: number, kind, signedGoal: goal, pack: pack.n,
+            })),
+          });
+          number++;
+        }
+      }
+      return invoices;
+    },
+    // Flattened tracker rows used to tag CRM leads. Moved-away rows are already gone.
+    ruyMembersFromInvoices: function (invoices) {
+      const members = [];
+      for (const inv of invoices || []) {
+        for (const l of inv.leads || []) members.push(l);
+      }
+      return members;
+    },
+    // Tag each CRM lead with the tracker row that is actually in a pack.
+    // Email, then phone, then name. A higher invoice wins when both the old row
+    // and the destination row match, which keeps the moved lead on Pack 02.
+    // Tracker "Signed" upgrades a CRM row that has not been marked signed yet.
+    ruyApplyInvoices: function (crmLeads, members) {
+      const byEmail = new Map();
+      const byPhone = new Map();
+      const byName = new Map();
+      const prefer = (a, b) => (a.invoice || 0) - (b.invoice || 0) || leadSeq(a.leadId) - leadSeq(b.leadId);
+      const put = (map, key, member) => {
+        if (!key) return;
+        const cur = map.get(key);
+        if (!cur || prefer(member, cur) > 0) map.set(key, member);
+      };
+      for (const m of members || []) {
+        put(byEmail, normEmail(m.email), m);
+        put(byPhone, phone10(m.phone), m);
+        put(byName, normName(m.name), m);
+      }
+      return (crmLeads || []).map((l) => {
+        if (!l) return l;
+        const hit = byEmail.get(normEmail(l.email)) || byPhone.get(phone10(l.phone)) || byName.get(normName(l.name)) || null;
+        if (!hit) return Object.assign({}, l, { invoice: null, leadId: '', pack: null, invoiceKind: null });
+        const next = Object.assign({}, l, {
+          invoice: hit.invoice, leadId: hit.leadId || '', pack: hit.pack, invoiceKind: hit.kind || null,
+        });
+        if (hit.signed && next.status !== 'Signed') next.status = 'Signed';
+        return next;
+      });
+    },
+    ruyInvoiceSummary: function (leads) {
+      const cfg = this.ruy;
+      const price = cfg.priorPacks[0] ? cfg.priorPacks[0].price : null;
+      const groups = new Map();
+      for (const l of leads || []) {
+        if (!l || !(l.invoice >= 1)) continue;
+        let row = groups.get(l.invoice);
+        if (!row) {
+          row = {
+            number: l.invoice,
+            key: 'inv' + l.invoice,
+            label: ruyInvoiceLabel(l.invoice),
+            kind: l.invoice === 1 ? 'pack' : 'signed-cases',
+            signedGoal: l.invoice === 1 ? null : cfg.signedGoal,
+            pricePerLead: l.invoice === 1 ? price : null,
+            leads: 0, signed: 0, start: '', end: '',
+          };
+          groups.set(l.invoice, row);
+        }
+        row.leads++;
+        if (l.status === 'Signed') row.signed++;
+        const date = l.createdDate || l.date || '';
+        if (date && (!row.start || date < row.start)) row.start = date;
+        if (date && (!row.end || date > row.end)) row.end = date;
+      }
+      return [...groups.values()].sort((a, b) => a.number - b.number).map((row) => {
+        row.open = row.kind === 'signed-cases' && row.signedGoal > 0 && row.signed < row.signedGoal;
+        return row;
+      });
+    },
     // Counts and money for Ruy. `range` filters which leads contribute revenue.
     // The signed-case goal and budget left are the whole cycle, not the range.
     // Cycle leads are never sliced at 50. The order is booked once, on its paid
     // date. A range that has cycle leads but not that date does not invent a
     // per-lead price and does not report revenue as $0.
+    // Tagged leads use tracker invoices. Untagged leads keep the Dec 8 cutoff.
+    // Money for leads already tagged with tracker invoices. An invoice filter
+    // (`range.invoice` or `range.key` of invN) uses membership, not the date
+    // span stored beside it. A plain date range still limits which of those
+    // members contribute revenue, and it never pulls the other pack's leads in.
+    ruyTaggedFigures: function (all, range) {
+      const cfg = this.ruy;
+      const price = cfg.priorPacks[0] ? cfg.priorPacks[0].price : 0;
+      const cap = cfg.priorPacks.reduce((a, p) => a + p.size, 0);
+      const goal = cfg.signedGoal;
+      const view = invoiceFromRange(range);
+      const signedOf = (rows) => rows.filter((l) => l.status === 'Signed').length;
+      const packLeads = all.filter((l) => l.invoice === 1);
+      const signedNumbers = [...new Set(all.filter((l) => l.invoice >= 2).map((l) => l.invoice))].sort((a, b) => a - b);
+      const orderInvoice = signedNumbers.indexOf(2) >= 0 ? 2 : (signedNumbers[0] || null);
+      const activeNumber = signedNumbers.length ? signedNumbers[signedNumbers.length - 1] : null;
+      const activeLeads = activeNumber ? all.filter((l) => l.invoice === activeNumber) : [];
+      const cycleRows = view ? all.filter((l) => l.invoice === view) : activeLeads;
+      const displayedGoal = view === 1 ? null : goal;
+      const cycleSigned = signedOf(cycleRows);
+      const dateOf = (l) => l.createdDate || l.date || '';
+      const dateFiltered = (rows) => rows.filter((l) => inWindow(dateOf(l), range));
+      const cycleInRange = view ? cycleRows : dateFiltered(cycleRows);
+      const priorRows = view >= 2 ? [] : packLeads;
+      const priorInWindow = view ? priorRows : packLeads.filter((l) => inWindow(dateOf(l), range));
+      const priorBilled = Math.min(priorInWindow.length, cap);
+      const priorRevenue = priorBilled * price;
+      const orderLeads = orderInvoice ? all.filter((l) => l.invoice === orderInvoice) : [];
+      const includesOrderLeads = view ? view === orderInvoice : dateFiltered(orderLeads).length > 0;
+      const paidInRange = view ? view === orderInvoice : inWindow(cfg.paidDate, range);
+      const laterInvoice = view >= 2 && view !== orderInvoice;
+      const orderIncluded = !!(includesOrderLeads && paidInRange && finite(cfg.orderAmount) != null && !laterInvoice);
+      const orderOutsideRange = !!(includesOrderLeads && !paidInRange && !laterInvoice);
+      let revenue = priorRevenue + (orderIncluded ? cfg.orderAmount : 0);
+      if (laterInvoice) revenue = null;
+      else if (orderOutsideRange && priorRevenue === 0) revenue = null;
+      const remainingCases = displayedGoal > 0 ? Math.max(0, displayedGoal - cycleSigned) : null;
+      const budgetBasis = view || activeNumber;
+      const budgetApplies = !!(budgetBasis && budgetBasis === orderInvoice && finite(cfg.orderAmount) != null && goal > 0);
+      const budgetSigned = budgetApplies ? signedOf(all.filter((l) => l.invoice === budgetBasis)) : 0;
+      const budgetLeft = view === 1 ? 0 : (budgetApplies ? cfg.orderAmount * Math.max(0, goal - budgetSigned) / goal : null);
+      const shownInvoice = view || activeNumber;
+      const invoiceLabel = shownInvoice ? ruyInvoiceLabel(shownInvoice) : '';
+      const showOrderAmount = (view ? view === orderInvoice : activeNumber === orderInvoice) ? cfg.orderAmount : null;
+      const parts = [];
+      if (priorBilled) parts.push((view === 1 ? '1st Invoice · ' : '1st Invoice ') + '$' + price + ' × ' + priorBilled);
+      if (orderIncluded) parts.push('$' + cfg.orderAmount.toLocaleString('en-US') + ' order · ' + goal + ' signed-case goal');
+      const revenueNote = laterInvoice
+        ? invoiceLabel + ' has no order yet. No per-lead price and no lead cap.'
+        : (revenue == null
+          ? 'No per-lead price. The $' + cfg.orderAmount.toLocaleString('en-US') + ' order was paid ' + cfg.paidDate + '.'
+          : (parts.join(' · ') || 'Signed-case order'));
+      const dates = cycleRows.map(dateOf).filter(Boolean).sort();
+      return {
+        priorLeads: packLeads.length,
+        priorBilled,
+        priorRevenue,
+        cycleLeads: cycleRows.length,
+        cycleLeadsInRange: cycleInRange.length,
+        cycleSigned,
+        cycleSignedInRange: signedOf(cycleInRange),
+        signedGoal: displayedGoal,
+        remainingCases,
+        goalReached: displayedGoal > 0 && cycleSigned >= displayedGoal,
+        orderAmount: showOrderAmount,
+        paidDate: cfg.paidDate,
+        cycleStart: dates[0] || cfg.cycleStart,
+        orderIncluded,
+        orderOutsideRange,
+        revenue,
+        budgetLeft,
+        revenueNote,
+        pricePerLead: view === 1 ? price : null,
+        kind: view === 1 ? 'pack' : 'signed-cases',
+        invoice: shownInvoice,
+        invoiceLabel,
+      };
+    },
     ruyFigures: function (allLeads, range) {
       const cfg = this.ruy;
       const all = (allLeads || []).filter((l) => l && l.createdDate);
+      if (all.some((l) => l.invoice >= 1)) return this.ruyTaggedFigures(all, range);
       const prior = all.filter((l) => l.createdDate < cfg.cycleStart).slice().sort((a, b) => (
         String(a.createdDate).localeCompare(String(b.createdDate))
         || String(a.email || '').localeCompare(String(b.email || ''))
@@ -199,8 +467,11 @@
       const figures = this.ruyFigures(leads, { start: null, end: null });
       const cfg = this.ruy;
       const cap = cfg.priorPacks.reduce((a, p) => a + p.size, 0);
-      const history = (figures.priorLeads >= cap ? 'Pack 1 completed at ' + cap + '. ' : '')
-        + 'From ' + cfg.cycleStart + ': ' + figures.cycleLeads + ' leads, no lead cap.';
+      const history = figures.invoiceLabel
+        ? ('1st Invoice (Pack 01): ' + figures.priorLeads + ' leads at $' + (cfg.priorPacks[0] ? cfg.priorPacks[0].price : 0) + '. '
+          + figures.invoiceLabel + ': ' + figures.cycleLeads + ' leads, no lead cap.')
+        : ((figures.priorLeads >= cap ? 'Pack 1 completed at ' + cap + '. ' : '')
+          + 'From ' + cfg.cycleStart + ': ' + figures.cycleLeads + ' leads, no lead cap.');
       return {
         key: 'ruy',
         mode: 'signed-cases',

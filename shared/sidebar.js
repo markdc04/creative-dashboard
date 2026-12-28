@@ -30,6 +30,7 @@
     '<a class="side-item' + (active === 'bryan' ? ' is-active' : '') + '" href="/bryan/" title="Bryan Rodriguez">' + icons.brief + '<span class="side-text">Bryan Rodriguez</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
     '<a class="side-item' + (active === 'ruy' ? ' is-active' : '') + '" href="/ruy/" title="Ruy Mireles Law Firm">' + icons.brief + '<span class="side-text">Ruy Mireles Law Firm</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
     '<a class="side-item' + (active === 'jfine' ? ' is-active' : '') + '" href="/jfine/" title="J Fine Law Group">' + icons.brief + '<span class="side-text">J Fine Law Group</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
+    '<a class="side-item' + (active === 'henningsen' ? ' is-active' : '') + '" href="/henningsen/" title="Henningsen Injury Attorneys">' + icons.brief + '<span class="side-text">Henningsen Injury Attorneys</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
     '<a class="side-item' + (active === 'walker' ? ' is-active' : '') + '" href="/walker/" title="Walker PPL / Agency">' + icons.walker + '<span class="side-text">Walker PPL / Agency</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
     '<a class="side-item' + (active === 'walker-data' ? ' is-active' : '') + '" href="/walker-data/" title="Data Analysis">' + icons.data + '<span class="side-text">Data Analysis</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
     '<a class="side-item' + (active === 'b2b' ? ' is-active' : '') + '" href="/b2b/" title="B2B Dashboard">' + icons.b2b + '<span class="side-text">B2B Dashboard</span><span class="side-lock-slot">' + icons.lock + '</span></a>' +
@@ -74,7 +75,7 @@
     }
     if (me.role === 'client' && me.scope === 'creative') {
       const extra = new Set(me.extra || []);
-      ['sasooness', 'km', 'bryan', 'ruy', 'jfine', 'walker', 'walker-data', 'b2b'].forEach((s) => {
+      ['sasooness', 'km', 'bryan', 'ruy', 'jfine', 'henningsen', 'walker', 'walker-data', 'b2b'].forEach((s) => {
         if (extra.has(s)) return;
         const el = nav.querySelector('.side-item[href="/' + s + '/"]');
         if (el) el.remove();

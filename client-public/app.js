@@ -5,7 +5,7 @@
   // Which client this is comes from the URL path (/sasooness/, /km/, /bryan/) — the server
   // already scoped the login to exactly one of these, so this only ever reads the one it's for.
   const scope = location.pathname.split('/')[1];
-  const TITLES = { sasooness: 'Sasooness', km: 'KM Law Firm PLLC', bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles Law Firm', jfine: 'J Fine Law Group' };
+  const TITLES = { sasooness: 'Sasooness', km: 'KM Law Firm PLLC', bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles Law Firm', jfine: 'J Fine Law Group', henningsen: 'Henningsen Injury Attorneys' };
 
   // An admin previewing this page (the server tracks this per-scope in a "pv" cookie, since the
   // ?view=client on the original link never reaches this script's own request) shouldn't see or
@@ -51,9 +51,10 @@
     return m ? Number(m[1]) : null;
   }
   function computeRange(key) {
-    const inv = (scope === 'ruy' || scope === 'jfine') ? invoiceOfKey(key) : null;
+    const inv = (scope === 'ruy' || scope === 'jfine' || scope === 'henningsen') ? invoiceOfKey(key) : null;
     if (inv && window.LoudrPacks) {
-      const summary = scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads);
+      const summary = scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads)
+        : (scope === 'henningsen' ? LoudrPacks.henningsenInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads));
       const row = summary.find((r) => r.number === inv);
       return row ? { start: row.start || null, end: row.end || null } : { start: null, end: null };
     }
@@ -160,15 +161,16 @@
     render();
   }
 
-  // Ruy and J Fine. Other clients keep the plain date list. The Invoices group is
+  // Ruy, J Fine, and Henningsen. Other clients keep the plain date list. The Invoices group is
   // found with ruyInvoiceGroupSelector (one pair of brackets).
   function syncRuyInvoiceOptions() {
-    if (scope !== 'ruy' && scope !== 'jfine') return;
+    if (scope !== 'ruy' && scope !== 'jfine' && scope !== 'henningsen') return;
     const sel = $('#quick-range');
     if (!sel || !window.LoudrPacks) return;
     const selector = LoudrPacks.ruyInvoiceGroupSelector();
     let group = sel.querySelector(selector);
-    const invoices = (scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads)).filter((inv) => inv.leads > 0);
+    const invoices = (scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads)
+      : (scope === 'henningsen' ? LoudrPacks.henningsenInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads))).filter((inv) => inv.leads > 0);
     if (!invoices.length) {
       if (group) group.remove();
       return;
@@ -208,7 +210,7 @@
       state.weeks = d.weeks || null;
       if (scope === 'sasooness') buildSasoonessOptions();
       state.billing = d.billing || null;
-      if (scope === 'ruy' || scope === 'jfine') syncRuyInvoiceOptions();
+      if (scope === 'ruy' || scope === 'jfine' || scope === 'henningsen') syncRuyInvoiceOptions();
       if (window.LoudrDetails) LoudrDetails.render(d.details);
       setLive(true);
     } catch (err) {
@@ -275,7 +277,7 @@
     $('#range-label').textContent = rangeLabel();
     renderSegmentTabs();
 
-    const ruyInvoice = (scope === 'ruy' || scope === 'jfine') ? invoiceOfKey(state.range.key) : null;
+    const ruyInvoice = (scope === 'ruy' || scope === 'jfine' || scope === 'henningsen') ? invoiceOfKey(state.range.key) : null;
     const inDateRange = state.leads.filter((l) => {
       if (ruyInvoice) return l.invoice === ruyInvoice && (!state.program || l.program === state.program);
       return inRange(l.date) && (!state.program || l.program === state.program);
@@ -304,8 +306,10 @@
     const total = inDateRange.length;
     const signed = inDateRange.filter((l) => l.status === 'Signed').length;
     const conversionRate = total ? Math.round((signed / total) * 1000) / 10 : 0;
-    const ruySummary = (scope === 'ruy' || scope === 'jfine') && window.LoudrPacks
-      ? (scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads)).find((r) => r.number === (ruyInvoice || (scope === 'jfine' ? 1 : null)))
+    const ruySummary = (scope === 'ruy' || scope === 'jfine' || scope === 'henningsen') && window.LoudrPacks
+      ? (scope === 'jfine' ? LoudrPacks.jfineInvoiceSummary(state.leads)
+        : (scope === 'henningsen' ? LoudrPacks.henningsenInvoiceSummary(state.leads) : LoudrPacks.ruyInvoiceSummary(state.leads))
+      ).find((r) => r.number === (ruyInvoice || (scope === 'jfine' ? 1 : null)))
       : null;
     const ruyGoal = ruySummary && ruySummary.signedGoal ? ruySummary.signedGoal : (scope === 'jfine' ? 6 : null);
     tiles = [
@@ -395,10 +399,10 @@
 
   // Bryan's own history only starts August 2026; Sasooness and KM go back to January 2026.
   // Sasooness opens on all time (no date filter); the others open on this month.
-  const thisMonthKey = buildQuickRangeOptions(2026, scope === 'bryan' ? 8 : 1);
+  const thisMonthKey = buildQuickRangeOptions(2026, scope === 'bryan' ? 8 : (scope === 'henningsen' ? 12 : 1));
   // Sasooness picks only from fixed periods, so the free date boxes are hidden there.
   if (scope === 'sasooness') { buildSasoonessOptions(); $('.date-inputs').style.display = 'none'; }
-  const defaultRangeKey = scope === 'sasooness' ? 'all' : thisMonthKey;
+  const defaultRangeKey = (scope === 'sasooness' || scope === 'henningsen') ? 'all' : thisMonthKey;
   { const { start, end } = computeRange(defaultRangeKey); setRange(defaultRangeKey, start, end); }
 
   fetchData();

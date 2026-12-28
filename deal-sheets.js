@@ -126,6 +126,24 @@ function detailRecord(row) {
   };
   if (fields.cap == null) fields.cap = fields.packLeads;
   const parsed = Object.values(fields).some((v) => v != null) || !!text(row.current_terms_raw);
+  const key = text(row.client_key);
+  const raw = text(row.current_terms_raw) || '';
+  // J Fine moved from a prepaid lead pack to a signed-case deal. Blank pack
+  // fields, or leftover "75 leads at $265" / "72 leads" text in current_terms_raw,
+  // must not put a lead cap back on this row.
+  if (key === 'jfine' || (fields.packLeads == null && fields.pricePerLead == null && /signed[\s-]*case/i.test(raw))) {
+    if (key === 'jfine') {
+      fields.packLeads = null;
+      fields.pricePerLead = null;
+      fields.cap = null;
+      fields.capPeriod = null;
+    }
+  }
+  const signedFromRaw = raw.match(/(\d+)\s+signed[\s-]*cases?/i);
+  if (signedFromRaw && fields.packLeads == null && fields.pricePerLead == null && fields.cap == null) {
+    fields.signedGoal = Number(signedFromRaw[1]);
+  }
+  if (key === 'jfine' && !(fields.signedGoal > 0)) fields.signedGoal = 6;
   // All three blank: do not invent a pack size or a price. Downstream progress
   // bars must skip the row's goal rather than divide by zero.
   fields.uncapped = fields.packLeads == null && fields.pricePerLead == null && fields.cap == null;

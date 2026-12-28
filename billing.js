@@ -4,6 +4,7 @@
 const https = require('https');
 const matches = require('./whop-clients');
 const ruy = require('./ruy');
+const jfine = require('./jfine');
 const bryan = require('./bryan');
 const sasooness = require('./sasooness');
 const { programOfLead } = require('./sasooness-public/program');
@@ -61,6 +62,7 @@ function clientNeedles(client) {
     'sasooness-wa': ['sasooness wa', 'sasooness washington'],
     'sasooness-az': ['sasooness az', 'sasooness arizona'],
     km: ['km', 'km law', 'km law firm'],
+    jfine: ['jfine', 'j fine', 'j fine law'],
     walker: ['walker', 'walker ppl', 'walker ca', 'walker nw'],
     b2b: ['b2b'],
   };
@@ -203,6 +205,10 @@ function payAmount(p) {
 function whopFor(client) {
   const fromSheet = dealSheets.whopForKey(client && client.key);
   if (fromSheet) return fromSheet;
+  // J Fine paid by wire, so whop_payments has no row. That is expected.
+  if (client && client.key === 'jfine') {
+    return { connected: true, matched: false, source: 'wire', label: 'Paid by wire · no Whop payment' };
+  }
   if (!process.env.WHOP_API_KEY) {
     if (dealSheets.whopReady()) return { connected: true, matched: false, source: 'sheet', label: 'No Whop row yet' };
     return { connected: false, label: 'Whop not connected' };
@@ -340,6 +346,15 @@ function lineFor(client) {
     if (terms && terms.renewalNote) line.renewalNote = terms.renewalNote;
     return [line];
   }
+  if (client.key === 'jfine') {
+    const data = jfine.getData();
+    const terms = termFields('jfine');
+    // Signed-case deal. Old 75-lead / 72-lead figures must not become a cap,
+    // even if current_terms_raw still mentions them.
+    const line = packConfig.jfinePackLine(data.leads || []);
+    if (terms && terms.renewalNote) line.renewalNote = terms.renewalNote;
+    return [line];
+  }
   if (client.key === 'bryan') {
     const data = bryan.getData();
     if (!data.updatedAt) return [];
@@ -389,9 +404,10 @@ function billingFor(keys, opts) {
     kind: (key === 'km' || key === 'sasooness-az' || key === 'b2b') ? 'Agency' : 'PPL',
     name: {
       bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles', km: 'KM Law', walker: 'Walker PPL', b2b: 'B2B',
+      jfine: 'J Fine Law Group',
       'sasooness-wa': 'Sasooness Washington', 'sasooness-az': 'Sasooness Arizona',
     }[key] || key,
-    state: { 'sasooness-wa': 'WA', 'sasooness-az': 'AZ', bryan: 'TX', ruy: 'TX', km: 'PA' }[key] || '',
+    state: { 'sasooness-wa': 'WA', 'sasooness-az': 'AZ', bryan: 'TX', ruy: 'TX', km: 'PA', jfine: 'PA' }[key] || '',
   }));
   const lines = [];
   const seen = new Set();

@@ -41,6 +41,7 @@ function clientHref(name) {
   if (/^km/i.test(name)) return '/km/';
   if (/bryan/i.test(name)) return '/bryan/';
   if (/ruy/i.test(name)) return '/ruy/';
+  if (/j\s*fine/i.test(name)) return '/jfine/';
   if (/^b2b/i.test(name)) return '/b2b/';
   return null;
 }
@@ -372,6 +373,7 @@ function displayName(key, sheetName) {
   if (/^km/.test(k)) return { name: 'KM Law Firm PLLC', line: 'Retainer' };
   if (/bryan/.test(k)) return { name: 'Bryan Rodriguez', line: 'PPL' };
   if (/ruy/.test(k)) return { name: 'Ruy Mireles Law Firm', line: 'PPL' };
+  if (/jfine|j fine/.test(k)) return { name: 'J Fine Law Group', line: 'PPL' };
   if (/^b2b/.test(k)) return { name: 'B2B Dashboard', line: 'Loudr demand-gen (cost only)' };
   return { name: sheetName || key, line: '' };
 }

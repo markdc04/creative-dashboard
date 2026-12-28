@@ -21,19 +21,53 @@ const NEW_LEADS_GID = '322714212';
 const CUTOFF = '2026-10-06';
 
 const CAMPAIGN_PATTERN = /\bKM\b/i;
+const math = require('./shared/client-math');
+const PA_CAMPAIGN_ID = math.PA_SHARED_CAMPAIGN_ID;
+const PA_CAMPAIGN_NAME = math.PA_SHARED_CAMPAIGN_NAME;
 
-let cache = { cases: [], leadsDaily: [], googleDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null, lastError: null };
+let cache = { cases: [], leadsDaily: [], googleDaily: [], googleOtherDaily: [], paDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null, lastError: null };
 let adNames = new Map(); // adId -> ad name, learned from the main tracker's rows
 
+function isPaSharedCampaign(r) {
+  return String(r.campaignId || '') === PA_CAMPAIGN_ID || (r.campaignName || '') === PA_CAMPAIGN_NAME;
+}
+
 function updateGoogleSpend(rows) {
-  const byDate = new Map();
+  const other = new Map();
+  const pa = new Map();
   for (const r of rows) {
     if (r.adId && r.adName) adNames.set(String(r.adId), r.adName);
-    if (r.platform !== 'GOOGLE' || !CAMPAIGN_PATTERN.test(r.campaignName || '')) continue;
-    byDate.set(r.date, (byDate.get(r.date) || 0) + r.spend);
+    if (r.platform !== 'GOOGLE') continue;
+    if (isPaSharedCampaign(r)) {
+      pa.set(r.date, (pa.get(r.date) || 0) + r.spend);
+      continue;
+    }
+    if (!CAMPAIGN_PATTERN.test(r.campaignName || '')) continue;
+    other.set(r.date, (other.get(r.date) || 0) + r.spend);
   }
-  cache.googleDaily = [...byDate.entries()].map(([date, spend]) => ({ date, spend: Math.round(spend * 100) / 100 })).sort((a, b) => (a.date < b.date ? -1 : 1));
+  cache.googleOtherDaily = [...other.entries()].map(([date, spend]) => ({ date, spend: Math.round(spend * 100) / 100 }));
+  cache.paDaily = [...pa.entries()].map(([date, spend]) => ({ date, spend: Math.round(spend * 100) / 100, campaignId: PA_CAMPAIGN_ID }));
+  cache.googleDaily = mergeGoogleDaily(cache.googleOtherDaily, cache.paDaily);
   cache.updatedAt = Date.now();
+}
+
+function jfineLeadsByDate() {
+  try { return require('./jfine').getLeadsByDate(); }
+  catch (err) { return new Map(); }
+}
+
+// Days with no J Fine leads stay 100% KM, including every historical day before
+// J Fine launched. Once J Fine has real leads that day, KM keeps only its share.
+function splitGoogleDaily() {
+  const paShare = math.paSharedSpend(cache.paDaily, cache.leadsDaily, jfineLeadsByDate(), 'km');
+  return mergeGoogleDaily(cache.googleOtherDaily, paShare);
+}
+
+function mergeGoogleDaily(otherDaily, paDaily) {
+  const byDate = new Map();
+  for (const r of otherDaily || []) byDate.set(r.date, (byDate.get(r.date) || 0) + (r.spend || 0));
+  for (const r of paDaily || []) byDate.set(r.date, (byDate.get(r.date) || 0) + (r.spend || 0));
+  return [...byDate.entries()].map(([date, spend]) => ({ date, spend: Math.round(spend * 100) / 100 })).sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 
 // KM's block is the first eight columns of ALL CLIENT CASES (other clients sit to the right
@@ -306,7 +340,7 @@ async function pollAll() {
 
 function getData() {
   const cases = cache.cases.map((c) => ({ ...c, adName: adNames.get(c.ad) || c.ad }));
-  return { cases, leadsDaily: cache.leadsDaily, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
+  return { cases, leadsDaily: cache.leadsDaily, googleDaily: splitGoogleDaily(), paDaily: cache.paDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, CUTOFF };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily, CUTOFF };

@@ -219,8 +219,39 @@
     };
   }
 
+  // Shared PA campaign "W2 PA - General (including KM)". Split a day's spend by
+  // that day's KM + J Fine lead counts. A day with no J Fine leads stays 100% KM
+  // so historical KM totals do not move. A day with J Fine leads and no KM leads
+  // charges KM $0. `who` is 'km' or 'jfine'.
+  const PA_SHARED_CAMPAIGN_ID = '23755558220';
+  const PA_SHARED_CAMPAIGN_NAME = 'W2 PA - General (including KM) - 04 15 26';
+  function paLeadShare(kmLeads, jfineLeads, who) {
+    const km = Math.max(0, Number(kmLeads) || 0);
+    const jf = Math.max(0, Number(jfineLeads) || 0);
+    if (who === 'jfine') {
+      if (!(jf > 0)) return 0;
+      const total = km + jf;
+      return total > 0 ? jf / total : 0;
+    }
+    if (!(jf > 0)) return 1;
+    const total = km + jf;
+    return total > 0 ? km / total : 0;
+  }
+  function paSharedSpend(paSpendDaily, kmLeadsDaily, jfineLeadsByDate, who) {
+    const kmByDate = new Map();
+    for (const r of kmLeadsDaily || []) {
+      if (r && r.date) kmByDate.set(r.date, (kmByDate.get(r.date) || 0) + (r.leads || 0));
+    }
+    const jfMap = jfineLeadsByDate instanceof Map ? jfineLeadsByDate : new Map(Object.entries(jfineLeadsByDate || {}));
+    return (paSpendDaily || []).map((r) => {
+      const share = paLeadShare(kmByDate.get(r.date) || 0, jfMap.get(r.date) || 0, who);
+      return { date: r.date, spend: Math.round((r.spend || 0) * share * 100) / 100, campaignId: r.campaignId || PA_SHARED_CAMPAIGN_ID };
+    });
+  }
+
   return {
     sharedCampaignSpend, bryanSkip, isWaOwnSpend, agencyInvoices, agencyInvoiceRanges, agencyInvoiceFee,
+    PA_SHARED_CAMPAIGN_ID, PA_SHARED_CAMPAIGN_NAME, paLeadShare, paSharedSpend,
     AGENCY_INVOICES, WA_OWN_FROM, AGENCY_INVOICE_FROM,
     WALKER_WA_CAMPAIGN_ID, WALKER_WA_CAMPAIGN_NAME, WALKER_WA_FULL_FROM, WALKER_WA_FULL_NOTE,
     isWalkerWaCampaign, isWagencySource, isWalkerWaFullDay, dropWalkerWaFullDays, walkerWaFullSpend,

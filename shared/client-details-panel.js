@@ -45,7 +45,8 @@
       const uncapped = blankPack && (f.amountPaid != null || f.paidDate || f.signedGoal != null);
       const goal = f.signedGoal != null && isFinite(Number(f.signedGoal)) && Number(f.signedGoal) > 0
         ? Number(f.signedGoal)
-        : (uncapped && c.key === 'ruy' && window.LoudrPacks && LoudrPacks.ruy ? LoudrPacks.ruy.signedGoal : null);
+        : (uncapped && c.key === 'ruy' && window.LoudrPacks && LoudrPacks.ruy ? LoudrPacks.ruy.signedGoal
+          : (uncapped && c.key === 'jfine' && window.LoudrPacks && LoudrPacks.jfine ? LoudrPacks.jfine.signedGoal : null));
       const paid = moneyField(f.amountPaid);
       const budget = moneyField(f.cycleBudget);
       const price = f.pricePerLead != null && isFinite(Number(f.pricePerLead)) ? '$' + Number(f.pricePerLead).toLocaleString('en-US') : '';

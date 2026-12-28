@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>(function(){try{if(localStorage.getItem("loudr_sidebar_collapsed")==="1")document.documentElement.classList.add("side-collapsed");}catch(e){}document.documentElement.classList.add("has-sidebar");})();</script>
+<title>J Fine Law Group — Loudr Media</title>
+<link rel="icon" href="favicon.svg">
+<link rel="manifest" href="/shared/manifest.json">
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="apple-touch-icon" href="/shared/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<script src="/shared/pwa.js" defer></script>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/shared/sidebar.css">
+<link rel="stylesheet" href="/shared/pack-panel.css">
+<link rel="stylesheet" href="/shared/back-to-top.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="brandbar">
+    <img src="/shared/logo-loudr.png" alt="Loudr Media" class="brandlogo">
+    <div class="brandbar-right">
+      <a href="https://docs.google.com/spreadsheets/d/1NvjpvWARTYca8AuoMX9PTc4aHpw6nXmWdJVvrpjVBl8/edit" target="_blank" rel="noopener" class="clear-btn preview-link">View in Spreadsheet</a>
+      <button id="refresh-btn" class="refresh-btn" title="Refresh now" aria-label="Refresh now">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <span id="live-pill" class="live-pill">
+        <span class="live-dot"></span>
+        <span id="live-text">Live &ndash; checked just now</span>
+      </span>
+    </div>
+  </div>
+
+  <div class="topbar">
+    <div>
+      <p class="brand-eyebrow">Client Dashboard</p>
+      <h1>J Fine Law Group</h1>
+      <p class="topbar-sub"><span id="lead-count">&mdash;</span> leads <span id="range-label"></span> &middot; live from Google Sheets</p>
+    </div>
+    <div class="date-bar">
+      <div class="select-wrap">
+        <select id="quick-range"></select>
+        <svg class="select-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+      <div class="date-inputs">
+        <input type="date" id="range-start">
+        <span class="date-arrow">&rarr;</span>
+        <input type="date" id="range-end">
+      </div>
+      <button id="range-clear" class="clear-btn">Clear</button>
+    </div>
+  </div>
+
+  <div class="filter-bar" id="filter-bar" hidden></div>
+
+  <div class="kpi-row" id="kpi-row"></div>
+
+  <div class="panel" id="pack-panel" hidden>
+    <div class="panel-head"><h2 class="panel-title">Pack &amp; billing</h2></div>
+    <div id="pack-body"></div>
+  </div>
+  <details class="panel client-details" id="client-details" hidden>
+    <summary class="panel-title">Client Details</summary>
+    <div id="client-details-body"></div>
+  </details>
+
+  <div class="panel" id="deduct-panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Shared PA Campaign Deduction</h2>
+      <span class="panel-sub">ad spend already used on J Fine&rsquo;s leads</span>
+    </div>
+
+    <div class="facts" id="deduct-facts"></div>
+
+    <h3 class="sub-title">Day by day</h3>
+    <div class="table-scroll table-scroll--short">
+      <table class="deduct-table">
+        <colgroup><col style="width:112px"><col><col style="width:150px"><col style="width:130px"><col style="width:130px"><col style="width:150px"><col style="width:170px"></colgroup>
+        <thead>
+          <tr class="head-labels">
+            <th>Date received</th><th>PA campaign</th><th class="th-num">Campaign ad spend that day</th><th class="th-num">All campaign leads that day (KM + J Fine)</th><th class="th-num">Received by J Fine</th><th class="th-num">Cost per lead</th><th class="th-num">J Fine ad spend</th>
+          </tr>
+          <tr class="head-formula">
+            <th></th><th></th><th class="th-num">A</th><th class="th-num">B</th><th class="th-num">C</th><th class="th-num">A &divide; B</th><th class="th-num">A &divide; B &times; C</th>
+          </tr>
+        </thead>
+        <tbody id="deduct-days-body"></tbody>
+      </table>
+    </div>
+    <p class="footnote footnote--inside">Each row is a date a lead was received. Every lead counts toward that day&rsquo;s cost per lead, whatever its status, and the day&rsquo;s total counts every lead the shared PA campaign produced for KM Law and J Fine &mdash; so J Fine is charged only its own share of that day&rsquo;s spend. A day with campaign spend but no lead received is not in this table. The <strong>Ad Spend</strong> tile above is this table&rsquo;s total. Spend and lead counts cover the dates chosen above.</p>
+  </div>
+
+  <div class="chart-row">
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Ad Spend Over Time</h2>
+        <div class="legend" id="spend-legend"></div>
+      </div>
+      <div id="spend-chart" class="chart-slot"></div>
+    </div>
+  </div>
+
+  <div class="chart-row chart-row--split">
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Leads &amp; Signed Cases by Month</h2>
+        <div class="legend" id="bar-legend"></div>
+      </div>
+      <div id="bar-chart" class="chart-slot"></div>
+    </div>
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Lead Mix by Campaign</h2>
+        <span class="panel-sub">click a slice to filter</span>
+      </div>
+      <div id="pie-chart" class="chart-slot chart-slot--pie"></div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Leads by Campaign</h2>
+      <span class="panel-sub" id="ad-sub"></span>
+    </div>
+    <div class="table-scroll table-scroll--short">
+      <table>
+        <thead><tr><th>Campaign</th><th class="th-num">Leads</th><th class="th-num">% of Leads</th></tr></thead>
+        <tbody id="ad-body"></tbody>
+      </table>
+    </div>
+    <div id="ad-empty" class="empty-msg" hidden>No leads in this range.</div>
+  </div>
+
+  <p class="footnote">J Fine Law Group&rsquo;s leads are read from the private pack tracker (every Pack tab; the column header is on row 5). A lead moved from one pack to another is counted once, on the pack it moved to. The leads come out of the shared PA campaign that also supplies KM Law. <strong>Ad Spend</strong> is J Fine&rsquo;s share on the <strong>Date received</strong>: that day&rsquo;s PA spend &divide; (KM leads + J Fine leads) &times; the leads J Fine received that day. A day with spend and no J Fine lead is charged $0. Rows marked TEST are left out everywhere. The current cycle has <strong>no lead cap</strong>. <strong>Signed Cases</strong> counts leads whose Status is Signed or Client, toward a goal of 6. <strong>Revenue</strong> is the $19,100 order paid Dec 9, 2026 &mdash; not a price per lead. <strong>Budget Left</strong> is the order still tied to signed cases that have not come in yet. <strong>Profit</strong> is revenue minus J Fine&rsquo;s ad-spend share.</p>
+
+  <div class="panel panel--secondary">
+    <div class="panel-head">
+      <h2 class="panel-title panel-title--secondary">Lead Details</h2>
+      <div class="search-box">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="search" type="text" placeholder="Search name, email, phone, lead id&hellip;">
+      </div>
+    </div>
+    <div class="status-chips" id="status-chips"></div>
+    <div class="table-scroll">
+      <table>
+        <colgroup><col><col style="width:100px"><col style="width:110px"><col><col style="width:170px"><col style="width:180px"><col style="width:200px"><col style="width:70px"></colgroup>
+        <thead>
+          <tr><th>Name</th><th>Received</th><th>Status</th><th>Note</th><th>Contact Source</th><th>Campaign</th><th>Ad</th><th class="th-num">CPL</th></tr>
+        </thead>
+        <tbody id="leads-body"></tbody>
+      </table>
+    </div>
+    <div id="leads-empty" class="empty-msg" hidden>No leads in this range.</div>
+  </div>
+
+</div>
+<script src="/shared/client-math.js"></script>
+<script src="/shared/pack-panel.js"></script>
+<script src="/shared/client-details-panel.js"></script>
+<script src="/shared/pack-config.js"></script>
+<script src="app.js"></script>
+<script src="/shared/sidebar.js" data-active="jfine"></script>
+<script src="/shared/back-to-top.js"></script>
+</body>
+</html>

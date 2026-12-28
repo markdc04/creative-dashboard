@@ -15,8 +15,9 @@
 // destination row, so the same person is not counted twice on the same date.
 //
 // shared/pack-config.js turns those packs into invoices: Pack 01 is the 1st Invoice,
-// Pack 02 is the 2nd, and a new invoice opens after 7 signed cases or when the next
-// pack tab is added. Leads that have no pack tag keep the Dec 8 cutoff.
+// Pack 02 and later overflow tabs stay on the 2nd Invoice until it reaches 7 signed
+// cases, and a new invoice opens only after that 7th signed case. Leads that have
+// no pack tag keep the Dec 8 cutoff.
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, toISODate, phone10 } = require('./csv-utils');
 const packConfig = require('./shared/pack-config');
@@ -243,8 +244,8 @@ async function packTabs() {
   return [...byGid.values()].sort((a, b) => packOrder(a) - packOrder(b) || String(a.name).localeCompare(String(b.name)));
 }
 
-// Pack 01 is the 1st Invoice. Each later pack is the next invoice, and that
-// invoice splits again after every 7 signed cases. The lead list is already the
+// Pack 01 is the 1st Invoice. Pack 02 and later overflow tabs stay on the open
+// signed-case invoice until it holds 7 signed cases. The lead list is already the
 // tracker, so this only stamps invoice numbers onto those rows.
 function assignPackInvoices(leads) {
   const groups = new Map();

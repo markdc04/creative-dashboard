@@ -8,11 +8,12 @@
 // pack_leads, price_per_lead, cap, and cap_period blank.
 //
 // A signed-case invoice rolls to the next one once it holds 7 signed cases.
-// The lead that makes 7 stays on that invoice; later leads in the same pack
-// open the next invoice. A new Pack 03 (or later) tab is the next invoice
-// after the previous pack's last segment, so the 3rd Invoice appears either
-// because Pack 02 passed 7 signed cases or because a Pack 03 tab was added.
-// The same 7-signed-case split continues for the 4th Invoice and onward.
+// The lead that makes 7 stays on that invoice; later leads open the next
+// invoice. Pack 02 and every later overflow tab (Pack 03, Pack 04, …) stay
+// on the open signed-case invoice until that invoice reaches 7 signed cases.
+// A new Pack tab created at 50 leads does not open the next invoice. The
+// 3rd Invoice opens only after the 2nd Invoice has 7 signed cases and more
+// leads arrive. The same 7-signed-case split continues for later invoices.
 //
 // Leads that have no tracker tag (the unit fixtures, or a poll before the
 // tracker loads) still use the old Dec 8, 2026 cutoff. That path is only a
@@ -93,6 +94,31 @@
     if (cur.length) segments.push(cur);
     return segments;
   }
+  // Signed-case invoices follow received order across overflow pack tabs.
+  // A later Pack NN tab does not start a new invoice by itself.
+  function byReceivedThenPack(a, b) {
+    return String(a.createdDate || '').localeCompare(String(b.createdDate || ''))
+      || ((a.pack || 0) - (b.pack || 0))
+      || (leadSeq(a.leadId) - leadSeq(b.leadId))
+      || String(a.leadId || '').localeCompare(String(b.leadId || ''))
+      || String(a.email || '').localeCompare(String(b.email || ''))
+      || String(a.name || '').localeCompare(String(b.name || ''));
+  }
+  function signedCaseInvoicesFromLeads(leads, goal, startNumber) {
+    const invoices = [];
+    let number = startNumber;
+    for (const seg of splitAtSignedGoal(leads, goal)) {
+      const signed = seg.filter((l) => l.signed).length;
+      invoices.push({
+        number, kind: 'signed-cases', pack: seg[0] ? seg[0].pack : null, signedGoal: goal, open: signed < goal,
+        leads: seg.map((l) => Object.assign({}, l, {
+          invoice: number, kind: 'signed-cases', signedGoal: goal, pack: l.pack,
+        })),
+      });
+      number++;
+    }
+    return invoices;
+  }
   return {
     ruy: {
       orderAmount: 25000,
@@ -118,8 +144,9 @@
     },
     // J Fine Law Group (PA). Signed-case order: 6 cases at $3,000, $19,100 wired
     // 2026-12-09. pack_leads, price_per_lead, and cap stay blank — no lead cap.
-    // Pack 01 is the 1st Invoice. A new invoice opens after 6 signed cases, or
-    // when the next Pack NN tab is added.
+    // Pack 01 is the 1st Invoice. Overflow Pack tabs stay on the open invoice
+    // until it reaches 6 signed cases. A new invoice opens only after that
+    // 6th signed case, when later leads arrive.
     jfine: {
       orderAmount: 19100,
       paidDate: '2026-12-09',
@@ -348,15 +375,15 @@
       };
     },
     // `packs` is [{ n, title, leads }], already without rows that moved to another pack.
-    // Pack 1 is the 1st Invoice in full. Each later pack is the next invoice, and
-    // that invoice splits again after every 7 signed cases. Leads are ordered by
-    // the date they were received, then by pack id, so a lead dated before the
-    // 7th signed case stays even when its id was assigned later (P02-045).
+    // Pack 1 is the 1st Invoice in full. Pack 2 and every later overflow tab feed
+    // the open signed-case invoice until it holds 7 signed cases. Leads are ordered
+    // by the date they were received, then by pack and pack id, so a lead dated
+    // before the 7th signed case stays even when its id was assigned later (P02-045).
     ruyInvoicesFromPacks: function (packs) {
       const goal = this.ruy.signedGoal;
       const sorted = (packs || []).slice().sort((a, b) => a.n - b.n || String(a.title || '').localeCompare(String(b.title || '')));
       const invoices = [];
-      let number = 1;
+      const cycleLeads = [];
       for (const pack of sorted) {
         if (!pack || !(pack.n >= 1)) continue;
         const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note)).slice().sort(byReceived);
@@ -366,25 +393,12 @@
               invoice: 1, kind: 'pack', signedGoal: null, pack: 1,
             })),
           });
-          number = 2;
           continue;
         }
-        if (!leads.length) continue;
-        if (number < pack.n) number = pack.n;
-        const segments = splitAtSignedGoal(leads, goal);
-        for (const seg of segments) {
-          const signed = seg.filter((l) => l.signed).length;
-          const kind = 'signed-cases';
-          invoices.push({
-            number, kind, pack: pack.n, signedGoal: goal, open: signed < goal,
-            leads: seg.map((l) => Object.assign({}, l, {
-              invoice: number, kind, signedGoal: goal, pack: pack.n,
-            })),
-          });
-          number++;
-        }
+        for (const l of leads) cycleLeads.push(Object.assign({}, l, { pack: pack.n }));
       }
-      return invoices;
+      cycleLeads.sort(byReceivedThenPack);
+      return invoices.concat(signedCaseInvoicesFromLeads(cycleLeads, goal, 2));
     },
     // Flattened tracker rows used to tag CRM leads. Moved-away rows are already gone.
     ruyMembersFromInvoices: function (invoices) {
@@ -633,31 +647,20 @@
         history,
       };
     },
-    // Pack 01 is the 1st Invoice. Each pack splits again after every 6 signed
-    // cases. Unlike Ruy, there is no closed per-lead pack in front of the goal.
+    // Pack 01 is the 1st Invoice. Overflow pack tabs stay on the open invoice
+    // until it holds 6 signed cases. Unlike Ruy, there is no closed per-lead
+    // pack in front of the goal.
     jfineInvoicesFromPacks: function (packs) {
       const goal = this.jfine.signedGoal;
       const sorted = (packs || []).slice().sort((a, b) => a.n - b.n || String(a.title || '').localeCompare(String(b.title || '')));
-      const invoices = [];
-      let number = 1;
+      const cycleLeads = [];
       for (const pack of sorted) {
         if (!pack || !(pack.n >= 1)) continue;
-        const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note)).slice().sort(byReceived);
-        if (!leads.length) continue;
-        if (number < pack.n) number = pack.n;
-        const segments = splitAtSignedGoal(leads, goal);
-        for (const seg of segments) {
-          const signed = seg.filter((l) => l.signed).length;
-          invoices.push({
-            number, kind: 'signed-cases', pack: pack.n, signedGoal: goal, open: signed < goal,
-            leads: seg.map((l) => Object.assign({}, l, {
-              invoice: number, kind: 'signed-cases', signedGoal: goal, pack: pack.n,
-            })),
-          });
-          number++;
-        }
+        const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note));
+        for (const l of leads) cycleLeads.push(Object.assign({}, l, { pack: pack.n }));
       }
-      return invoices;
+      cycleLeads.sort(byReceivedThenPack);
+      return signedCaseInvoicesFromLeads(cycleLeads, goal, 1);
     },
     jfineInvoiceSummary: function (leads) {
       const cfg = this.jfine;

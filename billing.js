@@ -4,6 +4,7 @@
 const https = require('https');
 const matches = require('./whop-clients');
 const ruy = require('./ruy');
+const henningsen = require('./henningsen');
 const bryan = require('./bryan');
 const sasooness = require('./sasooness');
 const { programOfLead } = require('./sasooness-public/program');
@@ -58,6 +59,7 @@ function clientNeedles(client) {
   const extra = {
     bryan: ['bryan', 'bryan rodriguez'],
     ruy: ['ruy', 'ruy mireles'],
+    henningsen: ['henningsen', 'henningsen injury attorneys'],
     'sasooness-wa': ['sasooness wa', 'sasooness washington'],
     'sasooness-az': ['sasooness az', 'sasooness arizona'],
     km: ['km', 'km law', 'km law firm'],
@@ -340,6 +342,16 @@ function lineFor(client) {
     if (terms && terms.renewalNote) line.renewalNote = terms.renewalNote;
     return [line];
   }
+  if (client.key === 'henningsen') {
+    const data = henningsen.getData();
+    if (!data.updatedAt) return [];
+    const terms = termFields('henningsen');
+    const line = packConfig.henningsenPackLine(data.leads || []);
+    if (terms && (terms.cap || terms.packLeads)) line.purchased = terms.cap || terms.packLeads;
+    if (terms && terms.pricePerLead) line.pricePerLead = terms.pricePerLead;
+    if (terms && terms.renewalNote) line.renewalNote = terms.renewalNote;
+    return [line];
+  }
   if (client.key === 'bryan') {
     const data = bryan.getData();
     if (!data.updatedAt) return [];
@@ -388,10 +400,10 @@ function billingFor(keys, opts) {
     key,
     kind: (key === 'km' || key === 'sasooness-az' || key === 'b2b') ? 'Agency' : 'PPL',
     name: {
-      bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles', km: 'KM Law', walker: 'Walker PPL', b2b: 'B2B',
+      bryan: 'Bryan Rodriguez', ruy: 'Ruy Mireles', henningsen: 'Henningsen Injury Attorneys', km: 'KM Law', walker: 'Walker PPL', b2b: 'B2B',
       'sasooness-wa': 'Sasooness Washington', 'sasooness-az': 'Sasooness Arizona',
     }[key] || key,
-    state: { 'sasooness-wa': 'WA', 'sasooness-az': 'AZ', bryan: 'TX', ruy: 'TX', km: 'PA' }[key] || '',
+    state: { 'sasooness-wa': 'WA', 'sasooness-az': 'AZ', bryan: 'TX', ruy: 'TX', henningsen: 'GA', km: 'PA' }[key] || '',
   }));
   const lines = [];
   const seen = new Set();

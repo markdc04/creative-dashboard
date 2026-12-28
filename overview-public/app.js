@@ -229,7 +229,7 @@
     renderKpis();
     renderBreakdown();
     renderTable();
-    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Pack figures come from each client dashboard. A signed-case row (Ruy) shows signed cases toward the goal and does not raise a pack-cap warning. Renewal approaching means 14 or fewer leads left, or about 7 days left at the pace that tracker states. Whop shows the last payment from the whop_payments tab, or from Whop when WHOP_API_KEY is set. Week is Monday through yesterday. Conversion is signed divided by leads. A dash means that source has no figure. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
+    $('#legend').textContent = 'PPL profit is revenue minus ad spend. Agency profit is the marketing fee, and client ad spend sits in its own column. B2B is not combined. Pack figures come from each client dashboard. A signed-case row (Ruy, J Fine) shows signed cases toward the goal and does not raise a pack-cap warning. Renewal approaching means 14 or fewer leads left, or about 7 days left at the pace that tracker states. Whop shows the last payment from the whop_payments tab, or from Whop when WHOP_API_KEY is set. Week is Monday through yesterday. Conversion is signed divided by leads. A dash means that source has no figure. Green is on track. Orange is a margin under ' + Math.round((data.settings.orangeBand || 0.15) * 100) + '%. Red is losing money. Grey means that client’s source has not loaded.';
   }
 
   function load(force) {

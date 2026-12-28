@@ -56,15 +56,17 @@ function parseCurrentTerms(markdown) {
     state,
     packLeads: leads(text, /(\d+)\s*-?\s*lead cap/i) || leads(text, /(\d+)\s+leads\s*\/\s*month/i) || (deal ? Number(deal[1]) : null),
   };
-  const signedGoal = text.match(/(\d+)\s+signed[\s-]*cases?/i);
+  const signedGoal = text.match(/(\d+)\s+signed[\s-]*cases?/i) || md.match(/(\d+)\s+signed[\s-]*cases?/i);
+  const signedCaseModel = /signed[\s-]*case/i.test(md);
   const statesLeadPrice = /(\d+)\s+leads at \$/i.test(text) || /lead cap/i.test(text) || /\$(\d+(?:\.\d+)?)\s*\/\s*lead/i.test(text);
   // A signed-case block with no lead price stays blank. An older "50 leads at $500"
-  // line elsewhere in the task must not put that cap back.
-  if (signedGoal && !statesLeadPrice) {
+  // line elsewhere in the task must not put that cap back. J Fine's history still
+  // names 75 leads at $265 and 72 leads; the later signed-case change wins.
+  if ((signedGoal && !statesLeadPrice) || (signedCaseModel && /signed case model|signed-case/i.test(md))) {
     fields.packLeads = null;
     fields.pricePerLead = null;
     fields.cap = null;
-    fields.signedGoal = Number(signedGoal[1]);
+    if (signedGoal) fields.signedGoal = Number(signedGoal[1]);
   } else {
     const later = [...md.matchAll(/(\d+)\s+leads at \$(\d+(?:\.\d+)?)/gi)];
     if (later.length) {

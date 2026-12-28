@@ -116,6 +116,23 @@
       from: '2026-11-16',
       renewalNote: 'Renewal scheduled: January 2027',
     },
+    // J Fine Law Group (PA). Signed-case order: 6 cases at $3,000, $19,100 wired
+    // 2026-12-09. pack_leads, price_per_lead, and cap stay blank — no lead cap.
+    // Pack 01 is the 1st Invoice. A new invoice opens after 6 signed cases, or
+    // when the next Pack NN tab is added.
+    jfine: {
+      orderAmount: 19100,
+      paidDate: '2026-12-09',
+      cycleStart: '2026-12-09',
+      signedGoal: 6,
+      pricePerCase: 3000,
+      trackerDocId: '1NvjpvWARTYca8AuoMX9PTc4aHpw6nXmWdJVvrpjVBl8',
+      fallbackPackTabs: [
+        { gid: '972045308', title: 'Pack 01 - Dec26' },
+      ],
+      campaignId: '23755558220',
+      campaignName: 'W2 PA - General (including KM) - 04 15 26',
+    },
     // Qualified-leads PPL: 50 GA leads at $412. Each Pack NN tab is the next invoice.
     henningsen: {
       packSize: 50,
@@ -223,6 +240,9 @@
     ruyPackNumber: function (title) {
       const m = /^Pack\s+0*(\d+)\b/i.exec(String(title || '').trim());
       return m ? Number(m[1]) : null;
+    },
+    jfinePackNumber: function (title) {
+      return this.ruyPackNumber(title);
     },
     henningsenPackNumber: function (title) {
       return this.ruyPackNumber(title);
@@ -613,8 +633,145 @@
         history,
       };
     },
+    // Pack 01 is the 1st Invoice. Each pack splits again after every 6 signed
+    // cases. Unlike Ruy, there is no closed per-lead pack in front of the goal.
+    jfineInvoicesFromPacks: function (packs) {
+      const goal = this.jfine.signedGoal;
+      const sorted = (packs || []).slice().sort((a, b) => a.n - b.n || String(a.title || '').localeCompare(String(b.title || '')));
+      const invoices = [];
+      let number = 1;
+      for (const pack of sorted) {
+        if (!pack || !(pack.n >= 1)) continue;
+        const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note)).slice().sort(byReceived);
+        if (!leads.length) continue;
+        if (number < pack.n) number = pack.n;
+        const segments = splitAtSignedGoal(leads, goal);
+        for (const seg of segments) {
+          const signed = seg.filter((l) => l.signed).length;
+          invoices.push({
+            number, kind: 'signed-cases', pack: pack.n, signedGoal: goal, open: signed < goal,
+            leads: seg.map((l) => Object.assign({}, l, {
+              invoice: number, kind: 'signed-cases', signedGoal: goal, pack: pack.n,
+            })),
+          });
+          number++;
+        }
+      }
+      return invoices;
+    },
+    jfineInvoiceSummary: function (leads) {
+      const cfg = this.jfine;
+      const groups = new Map();
+      for (const l of leads || []) {
+        if (!l || !(l.invoice >= 1)) continue;
+        let row = groups.get(l.invoice);
+        if (!row) {
+          row = {
+            number: l.invoice,
+            key: 'inv' + l.invoice,
+            label: ruyInvoiceLabel(l.invoice),
+            kind: 'signed-cases',
+            signedGoal: cfg.signedGoal,
+            pricePerLead: null,
+            leads: 0, signed: 0, start: '', end: '',
+          };
+          groups.set(l.invoice, row);
+        }
+        row.leads++;
+        if (l.status === 'Signed') row.signed++;
+        const date = l.createdDate || l.date || '';
+        if (date && (!row.start || date < row.start)) row.start = date;
+        if (date && (!row.end || date > row.end)) row.end = date;
+      }
+      return [...groups.values()].sort((a, b) => a.number - b.number).map((row) => {
+        row.open = row.signedGoal > 0 && row.signed < row.signedGoal;
+        return row;
+      });
+    },
+    jfineFigures: function (allLeads, range) {
+      const cfg = this.jfine;
+      const all = (allLeads || []).filter((l) => l && l.createdDate);
+      const goal = cfg.signedGoal;
+      const view = invoiceFromRange(range);
+      const signedOf = (rows) => rows.filter((l) => l.status === 'Signed').length;
+      const dateOf = (l) => l.createdDate || l.date || '';
+      const dateFiltered = (rows) => rows.filter((l) => inWindow(dateOf(l), range));
+      const invoiceNumbers = [...new Set(all.filter((l) => l.invoice >= 1).map((l) => l.invoice))].sort((a, b) => a - b);
+      const orderInvoice = invoiceNumbers.indexOf(1) >= 0 ? 1 : (invoiceNumbers[0] || 1);
+      const activeNumber = invoiceNumbers.length ? invoiceNumbers[invoiceNumbers.length - 1] : 1;
+      const cycleRows = view ? all.filter((l) => l.invoice === view) : (invoiceNumbers.length ? all.filter((l) => l.invoice === activeNumber) : all);
+      const cycleInRange = view ? cycleRows : dateFiltered(cycleRows);
+      const cycleSigned = signedOf(cycleRows);
+      const remainingCases = goal > 0 ? Math.max(0, goal - cycleSigned) : null;
+      const paidInRange = view ? view === orderInvoice : inWindow(cfg.paidDate, range);
+      const laterInvoice = view >= 1 && view !== orderInvoice;
+      const orderIncluded = !!(!laterInvoice && paidInRange && finite(cfg.orderAmount) != null);
+      const cyclePresent = cycleRows.length > 0 || all.length === 0;
+      const orderOutsideRange = !!(!laterInvoice && cyclePresent && !paidInRange);
+      let revenue = orderIncluded ? cfg.orderAmount : 0;
+      if (laterInvoice) revenue = null;
+      else if (orderOutsideRange) revenue = null;
+      const budgetApplies = !laterInvoice && finite(cfg.orderAmount) != null && goal > 0 && (view ? view === orderInvoice : true);
+      const budgetSigned = budgetApplies ? signedOf(all.filter((l) => (l.invoice === orderInvoice) || !(l.invoice >= 1))) : 0;
+      const budgetLeft = budgetApplies ? cfg.orderAmount * Math.max(0, goal - budgetSigned) / goal : null;
+      const shownInvoice = view || (invoiceNumbers.length ? activeNumber : null);
+      const invoiceLabel = shownInvoice ? ruyInvoiceLabel(shownInvoice) : '';
+      const showOrderAmount = (!view || view === orderInvoice) ? cfg.orderAmount : null;
+      const revenueNote = laterInvoice
+        ? invoiceLabel + ' has no order yet. No per-lead price and no lead cap.'
+        : (revenue == null
+          ? 'No per-lead price. The $' + cfg.orderAmount.toLocaleString('en-US') + ' order was paid ' + cfg.paidDate + '.'
+          : ('$' + cfg.orderAmount.toLocaleString('en-US') + ' order · ' + goal + ' signed-case goal'));
+      const dates = cycleRows.map(dateOf).filter(Boolean).sort();
+      return {
+        cycleLeads: cycleRows.length,
+        cycleLeadsInRange: cycleInRange.length,
+        cycleSigned,
+        cycleSignedInRange: signedOf(cycleInRange),
+        signedGoal: goal,
+        remainingCases,
+        goalReached: goal > 0 && cycleSigned >= goal,
+        orderAmount: showOrderAmount,
+        paidDate: cfg.paidDate,
+        cycleStart: dates[0] || cfg.cycleStart,
+        orderIncluded,
+        orderOutsideRange,
+        revenue,
+        budgetLeft,
+        revenueNote,
+        pricePerLead: null,
+        kind: 'signed-cases',
+        invoice: shownInvoice,
+        invoiceLabel,
+      };
+    },
+    jfinePackLine: function (leads) {
+      const figures = this.jfineFigures(leads, { start: null, end: null });
+      return {
+        key: 'jfine',
+        mode: 'signed-cases',
+        label: 'Signed cases',
+        purchased: null,
+        delivered: figures.cycleLeads,
+        leadCount: figures.cycleLeads,
+        signed: figures.cycleSigned,
+        signedGoal: figures.signedGoal,
+        remaining: figures.remainingCases,
+        over: 0,
+        complete: false,
+        goalReached: figures.goalReached,
+        renewal: false,
+        renewalNote: '',
+        renewalWhy: '',
+        pace: '',
+        pricePerLead: null,
+        orderAmount: figures.orderAmount,
+        cycleStart: figures.cycleStart,
+        history: figures.cycleLeads + ' leads, no lead cap. Goal is ' + this.jfine.signedGoal + ' signed cases.',
+      };
+    },
     // Any client_details row with those three fields blank. `goal` is optional:
-    // Ruy has 7, J Fine does not. Nothing here divides by pack size or price.
+    // Ruy has 7, J Fine has 6. Nothing here divides by pack size or price.
     signedCaseView: function (fields, counts, goal) {
       const f = fields || {};
       const blank = f.packLeads == null && f.pricePerLead == null && f.cap == null;

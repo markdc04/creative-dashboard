@@ -5,6 +5,7 @@
 // which is the range each dashboard opens on.
 const bryan = require('./bryan');
 const ruy = require('./ruy');
+const henningsen = require('./henningsen');
 const sasooness = require('./sasooness');
 const km = require('./km');
 const b2b = require('./b2b');
@@ -100,6 +101,29 @@ function ruyRow(start, end) {
       : 'Ruy pack tracker · every Pack tab · ad spend on each lead’s Date received · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order')
       + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
     error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,
+    updatedAt: data.updatedAt,
+    detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),
+  });
+}
+
+function henningsenRow(start, end) {
+  let data;
+  try { data = henningsen.getData(); } catch (err) { return missing('Henningsen Injury Attorneys', 'Henningsen pack tracker', err.message, { key: 'henningsen', href: '/henningsen/', state: 'GA', stateLabel: 'Georgia' }); }
+  if (!data.updatedAt || !(data.leads || []).length) return missing('Henningsen Injury Attorneys', 'Henningsen pack tracker', data.lastError, { key: 'henningsen', href: '/henningsen/', state: 'GA', stateLabel: 'Georgia' });
+  const leads = data.leads.filter((l) => inRange(l.createdDate, start, end));
+  const signed = leads.filter((l) => l.status === 'Signed');
+  const spend = henningsen.campaignSpend(data.leads, data.spendDaily, { start, end }).total;
+  const figures = packConfig.henningsenFigures(data.leads, { start, end });
+  const spendMissing = !(data.spendDaily || []).length && leads.length;
+  const revenue = spendMissing ? null : figures.revenue;
+  const profit = revenue == null ? null : revenue - spend;
+  return pack({ revenue, cost: spendMissing ? null : spend, profit }, {
+    key: 'henningsen', name: 'Henningsen Injury Attorneys', href: '/henningsen/', state: 'GA', stateLabel: 'Georgia', kind: 'PPL',
+    leads: leads.length, signed: signed.length,
+    costPerLead: leads.length ? spend / leads.length : null,
+    costPerCase: signed.length ? spend / signed.length : null,
+    source: 'Henningsen pack tracker · 50 GA leads at $412 · own campaign GA Performance - YT - LF - 12 21 26 from Dec 21, 2026' + (spendMissing ? ' · campaign spend has not loaded' : ''),
+    error: spendMissing ? 'Henningsen ad spend has not loaded' : null,
     updatedAt: data.updatedAt,
     detail: leads.map((l) => ({ date: l.createdDate, label: l.name || 'Lead', kind: l.status === 'Signed' ? 'signed' : 'lead' })),
   });
@@ -360,15 +384,15 @@ function statusOf(row, band) {
 }
 
 function build({ band = 0.15, start = null, end = null, yesterday = null } = {}) {
-  const rows = [bryanRow(start, end), ruyRow(start, end), ...sasoonessRows(start, end), kmRow(start, end), walkerRow(start, end), b2bRow(start, end)];
+  const rows = [bryanRow(start, end), ruyRow(start, end), henningsenRow(start, end), ...sasoonessRows(start, end), kmRow(start, end), walkerRow(start, end), b2bRow(start, end)];
   for (const row of rows) Object.assign(row, statusOf(row, band));
   const week = yesterday ? { start: mondayOf(yesterday), end: yesterday } : null;
-  const weekRows = week ? [bryanRow(week.start, week.end), ruyRow(week.start, week.end), ...sasoonessRows(week.start, week.end), kmRow(week.start, week.end), walkerRow(week.start, week.end), b2bRow(week.start, week.end)] : [];
+  const weekRows = week ? [bryanRow(week.start, week.end), ruyRow(week.start, week.end), henningsenRow(week.start, week.end), ...sasoonessRows(week.start, week.end), kmRow(week.start, week.end), walkerRow(week.start, week.end), b2bRow(week.start, week.end)] : [];
   for (const row of rows) {
     row.overall = metricSnap(row);
     row.week = metricSnap(weekRows.find((w) => w.key === row.key));
   }
-  const yRows = yesterday ? [bryanRow(yesterday, yesterday), ruyRow(yesterday, yesterday), ...sasoonessRows(yesterday, yesterday), kmRow(yesterday, yesterday), walkerRow(yesterday, yesterday), b2bRow(yesterday, yesterday)] : [];
+  const yRows = yesterday ? [bryanRow(yesterday, yesterday), ruyRow(yesterday, yesterday), henningsenRow(yesterday, yesterday), ...sasoonessRows(yesterday, yesterday), kmRow(yesterday, yesterday), walkerRow(yesterday, yesterday), b2bRow(yesterday, yesterday)] : [];
   const sum = (list, key) => list.reduce((a, r) => a + (r[key] || 0), 0);
   const priced = rows.filter((r) => r.profit != null);
   const waiting = rows.filter((r) => r.profit == null && !r.unnetted).map((r) => r.name);
@@ -391,4 +415,4 @@ function build({ band = 0.15, start = null, end = null, yesterday = null } = {})
   };
 }
 
-module.exports = { build, bryanRow, ruyRow, sasoonessRows, kmRow, b2bRow, walkerRow };
+module.exports = { build, bryanRow, ruyRow, henningsenRow, sasoonessRows, kmRow, b2bRow, walkerRow };

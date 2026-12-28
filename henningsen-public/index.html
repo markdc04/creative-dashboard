@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script>(function(){try{if(localStorage.getItem("loudr_sidebar_collapsed")==="1")document.documentElement.classList.add("side-collapsed");}catch(e){}document.documentElement.classList.add("has-sidebar");})();</script>
+<title>Henningsen Injury Attorneys — Loudr Media</title>
+<link rel="icon" href="favicon.svg">
+<link rel="manifest" href="/shared/manifest.json">
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<link rel="apple-touch-icon" href="/shared/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<script src="/shared/pwa.js" defer></script>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="/shared/sidebar.css">
+<link rel="stylesheet" href="/shared/pack-panel.css">
+<link rel="stylesheet" href="/shared/back-to-top.css">
+</head>
+<body>
+<div class="wrap">
+
+  <div class="brandbar">
+    <img src="/shared/logo-loudr.png" alt="Loudr Media" class="brandlogo">
+    <div class="brandbar-right">
+      <a href="https://docs.google.com/spreadsheets/d/1Ulfto-Vrc1zqQuQKcdeanqpOOjHryd3J9Fj26h58uCI/edit" target="_blank" rel="noopener" class="clear-btn preview-link">View in Spreadsheet</a>
+      <a href="?view=client" class="clear-btn preview-link">Preview as Client</a>
+      <button id="refresh-btn" class="refresh-btn" title="Refresh now" aria-label="Refresh now">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+      <span id="live-pill" class="live-pill">
+        <span class="live-dot"></span>
+        <span id="live-text">Live &ndash; checked just now</span>
+      </span>
+    </div>
+  </div>
+
+  <div class="topbar">
+    <div>
+      <p class="brand-eyebrow">Client Dashboard</p>
+      <h1>Henningsen Injury Attorneys</h1>
+      <p class="topbar-sub"><span id="lead-count">&mdash;</span> leads <span id="range-label"></span> &middot; live from Google Sheets</p>
+    </div>
+    <div class="date-bar">
+      <div class="select-wrap">
+        <select id="quick-range"></select>
+        <svg class="select-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m6 9 6 6 6-6"/></svg>
+      </div>
+      <div class="date-inputs">
+        <input type="date" id="range-start">
+        <span class="date-arrow">&rarr;</span>
+        <input type="date" id="range-end">
+      </div>
+      <button id="range-clear" class="clear-btn">Clear</button>
+    </div>
+  </div>
+
+  <div class="filter-bar" id="filter-bar" hidden></div>
+
+  <div class="kpi-row" id="kpi-row"></div>
+
+  <div class="panel" id="pack-panel" hidden>
+    <div class="panel-head"><h2 class="panel-title">Pack &amp; billing</h2></div>
+    <div id="pack-body"></div>
+  </div>
+  <details class="panel client-details" id="client-details" hidden>
+    <summary class="panel-title">Client Details</summary>
+    <div id="client-details-body"></div>
+  </details>
+
+  <div class="panel" id="deduct-panel">
+    <div class="panel-head">
+      <h2 class="panel-title">Google Ads Spend</h2>
+      <span class="panel-sub">GA Performance campaign from Dec 21, 2026</span>
+    </div>
+
+    <div class="facts" id="deduct-facts"></div>
+
+    <h3 class="sub-title">Day by day</h3>
+    <div class="table-scroll table-scroll--short">
+      <table class="deduct-table">
+        <colgroup><col style="width:112px"><col><col style="width:150px"><col style="width:130px"><col style="width:150px"></colgroup>
+        <thead>
+          <tr class="head-labels">
+            <th>Date</th><th>Campaign</th><th class="th-num">Ad spend</th><th class="th-num">Leads received</th><th class="th-num">Cost per lead</th>
+          </tr>
+        </thead>
+        <tbody id="deduct-days-body"></tbody>
+      </table>
+    </div>
+    <p class="footnote footnote--inside">This campaign runs only for Henningsen, so <strong>Ad Spend</strong> is the campaign&rsquo;s own Google Ads cost from Dec 21, 2026. Older Georgia campaigns are left out. A day with spend and no lead still counts. Spend and lead counts cover the dates chosen above.</p>
+  </div>
+
+  <div class="chart-row">
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Ad Spend Over Time</h2>
+        <div class="legend" id="spend-legend"></div>
+      </div>
+      <div id="spend-chart" class="chart-slot"></div>
+    </div>
+  </div>
+
+  <div class="chart-row chart-row--split">
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Leads &amp; Signed Cases by Month</h2>
+        <div class="legend" id="bar-legend"></div>
+      </div>
+      <div id="bar-chart" class="chart-slot"></div>
+    </div>
+    <div class="panel chart-panel">
+      <div class="panel-head">
+        <h2 class="panel-title">Lead Mix by Status</h2>
+        <span class="panel-sub">click a slice to filter</span>
+      </div>
+      <div id="pie-chart" class="chart-slot chart-slot--pie"></div>
+    </div>
+  </div>
+
+  <p class="footnote">Henningsen Injury Attorneys&rsquo; leads are read from the private pack tracker (every Pack tab; the column header is on row 5). Blank template rows are ignored. The campaign launched Dec 21, 2026. The pack is <strong>50 GA leads at $412</strong> ($20,600, paid Dec 7, 2026), with caps of 2 leads/day, 13/week, and 50 per 28-day cycle. <strong>Revenue</strong> is $412 &times; billable leads. <strong>Ad Spend</strong> is Google Ads campaign <em>GA Performance - YT - LF - 12 21 26</em>. <strong>Profit</strong> is revenue minus that spend. Status is the pack tracker&rsquo;s Status column (Signed, Not qualified, otherwise still in review).</p>
+
+  <div class="panel panel--secondary">
+    <div class="panel-head">
+      <h2 class="panel-title panel-title--secondary">Lead Details</h2>
+      <div class="search-box">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="search" type="text" placeholder="Search name, email, phone, lead id&hellip;">
+      </div>
+    </div>
+    <div class="status-chips" id="status-chips"></div>
+    <div class="table-scroll">
+      <table>
+        <colgroup><col><col style="width:100px"><col style="width:110px"><col><col style="width:80px"><col style="width:140px"></colgroup>
+        <thead>
+          <tr><th>Name</th><th>Received</th><th>Status</th><th>Note</th><th>State</th><th>Pack</th></tr>
+        </thead>
+        <tbody id="leads-body"></tbody>
+      </table>
+    </div>
+    <div id="leads-empty" class="empty-msg" hidden>No leads in this range.</div>
+  </div>
+
+</div>
+<script src="/shared/pack-panel.js"></script>
+<script src="/shared/client-details-panel.js"></script>
+<script src="/shared/pack-config.js"></script>
+<script src="app.js"></script>
+<script src="/shared/sidebar.js" data-active="henningsen"></script>
+<script src="/shared/back-to-top.js"></script>
+</body>
+</html>

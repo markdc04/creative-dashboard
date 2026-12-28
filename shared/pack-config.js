@@ -116,6 +116,21 @@
       from: '2026-11-16',
       renewalNote: 'Renewal scheduled: January 2027',
     },
+    // Qualified-leads PPL: 50 GA leads at $412. Each Pack NN tab is the next invoice.
+    henningsen: {
+      packSize: 50,
+      pricePerLead: 412,
+      orderAmount: 20600,
+      paidDate: '2026-12-07',
+      cycleStart: '2026-12-21',
+      cycleDays: 28,
+      dailyCap: 2,
+      weeklyCap: 13,
+      trackerDocId: '1Ulfto-Vrc1zqQuQKcdeanqpOOjHryd3J9Fj26h58uCI',
+      fallbackPackTabs: [
+        { gid: '972045308', title: 'Pack 01 - Dec26' },
+      ],
+    },
     sasoonessWa: {
       from: '2026-09-21',
       size: 50,
@@ -208,6 +223,109 @@
     ruyPackNumber: function (title) {
       const m = /^Pack\s+0*(\d+)\b/i.exec(String(title || '').trim());
       return m ? Number(m[1]) : null;
+    },
+    henningsenPackNumber: function (title) {
+      return this.ruyPackNumber(title);
+    },
+    henningsenInvoiceLabel: function (n, packTitle) {
+      const pack = packTitle || ('Pack ' + String(n).padStart(2, '0'));
+      return ruyInvoiceLabel(n) + ' (' + pack.replace(/\s+-\s+.*$/, '') + ')';
+    },
+    // Pack 01 is the 1st Invoice. A later Pack tab is the next invoice. Membership
+    // is the pack the lead sits on, not a date window.
+    henningsenInvoiceSummary: function (leads) {
+      const groups = new Map();
+      for (const l of leads || []) {
+        const n = l && l.invoice >= 1 ? l.invoice : this.henningsenPackNumber(l && l.pack);
+        if (!(n >= 1)) continue;
+        let row = groups.get(n);
+        if (!row) {
+          row = {
+            number: n,
+            key: 'inv' + n,
+            label: this.henningsenInvoiceLabel(n, l.pack),
+            kind: 'pack',
+            signedGoal: null,
+            pricePerLead: this.henningsen.pricePerLead,
+            leads: 0, signed: 0, start: '', end: '',
+          };
+          groups.set(n, row);
+        }
+        row.leads++;
+        if (l.status === 'Signed') row.signed++;
+        const date = l.createdDate || l.date || '';
+        if (date && (!row.start || date < row.start)) row.start = date;
+        if (date && (!row.end || date > row.end)) row.end = date;
+      }
+      return [...groups.values()].sort((a, b) => a.number - b.number);
+    },
+    // Revenue is $412 × billable leads, capped at 50 per pack, in received order.
+    // Not qualified still counts as a delivered lead. A date range bills the
+    // leads in that range that still sit inside the pack cap.
+    henningsenFigures: function (allLeads, range) {
+      const cfg = this.henningsen;
+      const view = invoiceFromRange(range);
+      const all = (allLeads || []).filter((l) => l && l.createdDate).slice().sort(byReceived);
+      const packLeads = view ? all.filter((l) => (l.invoice || this.henningsenPackNumber(l.pack)) === view) : all;
+      const billedIds = new Set();
+      const byPack = new Map();
+      for (const l of all) {
+        const n = l.invoice || this.henningsenPackNumber(l.pack) || 1;
+        if (!byPack.has(n)) byPack.set(n, []);
+        byPack.get(n).push(l);
+      }
+      for (const rows of byPack.values()) {
+        rows.slice(0, cfg.packSize).forEach((l) => billedIds.add(l.leadId || (l.createdDate + '|' + l.name)));
+      }
+      const dateFiltered = view
+        ? packLeads.filter((l) => !range || ((!range.start || (l.createdDate || l.date) >= range.start) && (!range.end || (l.createdDate || l.date) <= range.end)) || range.invoice)
+        : packLeads.filter((l) => inWindow(l.createdDate || l.date, range));
+      const billed = dateFiltered.filter((l) => billedIds.has(l.leadId || (l.createdDate + '|' + l.name)));
+      const revenue = billed.length * cfg.pricePerLead;
+      const delivered = packLeads.length;
+      const remaining = Math.max(0, cfg.packSize - delivered);
+      const budgetLeft = Math.max(0, cfg.orderAmount - (packLeads.filter((l) => billedIds.has(l.leadId || (l.createdDate + '|' + l.name))).length * cfg.pricePerLead));
+      const shown = view || (this.henningsenInvoiceSummary(all)[0] && this.henningsenInvoiceSummary(all).slice(-1)[0].number) || 1;
+      return {
+        packSize: cfg.packSize,
+        pricePerLead: cfg.pricePerLead,
+        orderAmount: cfg.orderAmount,
+        paidDate: cfg.paidDate,
+        cycleStart: cfg.cycleStart,
+        dailyCap: cfg.dailyCap,
+        weeklyCap: cfg.weeklyCap,
+        delivered,
+        deliveredInRange: dateFiltered.length,
+        billed: billed.length,
+        signed: dateFiltered.filter((l) => l.status === 'Signed').length,
+        remaining,
+        revenue,
+        budgetLeft,
+        revenueNote: '$' + cfg.pricePerLead + ' × ' + billed.length + ' billable lead' + (billed.length === 1 ? '' : 's'),
+        invoice: shown,
+        invoiceLabel: this.henningsenInvoiceLabel(shown, (packLeads[0] && packLeads[0].pack) || ''),
+        kind: 'pack',
+      };
+    },
+    henningsenPackLine: function (leads) {
+      const figures = this.henningsenFigures(leads, { start: null, end: null });
+      const cfg = this.henningsen;
+      return {
+        key: 'henningsen',
+        mode: 'pack',
+        label: 'Henningsen Injury Attorneys · GA',
+        purchased: cfg.packSize,
+        delivered: figures.delivered,
+        remaining: figures.remaining,
+        over: Math.max(0, figures.delivered - cfg.packSize),
+        complete: figures.delivered >= cfg.packSize,
+        renewal: figures.remaining <= 14,
+        renewalNote: '',
+        renewalWhy: figures.remaining <= 0 ? 'Pack complete' : figures.remaining + ' leads remaining',
+        pace: cfg.dailyCap + '/day · ' + cfg.weeklyCap + '/week · ' + cfg.packSize + ' per ' + cfg.cycleDays + '-day cycle',
+        pricePerLead: cfg.pricePerLead,
+        history: cfg.packSize + ' GA leads at $' + cfg.pricePerLead + ' · $' + cfg.orderAmount.toLocaleString('en-US') + ' paid ' + cfg.paidDate + ' · launch ' + cfg.cycleStart,
+      };
     },
     // `packs` is [{ n, title, leads }], already without rows that moved to another pack.
     // Pack 1 is the 1st Invoice in full. Each later pack is the next invoice, and

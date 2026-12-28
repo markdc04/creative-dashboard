@@ -13,6 +13,7 @@ const clientDetails = require('./client-details');
 const km = require('./km');
 const bryan = require('./bryan');
 const ruy = require('./ruy');
+const henningsen = require('./henningsen');
 const b2b = require('./b2b');
 const clientView = require('./client-view');
 const layoutStore = require('./layout-store');
@@ -75,6 +76,7 @@ function pageLabel(pathname) {
   if (pathname.startsWith('/km')) return 'KM';
   if (pathname.startsWith('/bryan')) return 'Bryan';
   if (pathname.startsWith('/ruy')) return 'Ruy Mireles';
+  if (pathname.startsWith('/henningsen')) return 'Henningsen Injury Attorneys';
   if (pathname.startsWith('/overview')) return 'All Clients Overview';
   return pathname;
 }
@@ -379,6 +381,7 @@ async function pollAll() {
     km.updateGoogleSpend(rows);
     bryan.updateGoogleSpend(rows);
     ruy.updateGoogleSpend(rows);
+    henningsen.updateGoogleSpend(rows);
   } catch (err) {
     console.error('poll error:', err.message);
   }
@@ -577,7 +580,7 @@ const server = http.createServer((req, res) => {
   // Leaderboard files (style.css, app.js, the logo) live at the site root, next to the /api
   // feeds that page uses. One path segment that isn't a dashboard name is a root asset.
   // Everything else is denied unless a grant names it.
-  const ROOT_RESERVED = new Set(['dashboard', 'sasooness', 'km', 'bryan', 'ruy', 'walker', 'walker-data', 'b2b', 'overview', 'clients', 'login', 'logout', 'api']);
+  const ROOT_RESERVED = new Set(['dashboard', 'sasooness', 'km', 'bryan', 'ruy', 'henningsen', 'walker', 'walker-data', 'b2b', 'overview', 'clients', 'login', 'logout', 'api']);
   function leaderboardRoot(pathname) {
     if (pathname === '/' || pathname === '/leaderboard' || pathname === '/leaderboard/') return true;
     if (LEADERBOARD_API.has(pathname) || pathname === '/api/me') return true;
@@ -748,7 +751,7 @@ const server = http.createServer((req, res) => {
   // short-lived cookie on that request and read back on every asset/API request that follows,
   // rather than relying on ?view=client being present every time. ?view=exit clears it.
   const previewScope = (/(?:^|;\s*)pv=([a-z]+)/.exec(req.headers.cookie || '') || [])[1] || null;
-  const pathScope = /^\/(sasooness|km|bryan|ruy)(?:\/|-api\/data$|$)/.exec(url.pathname);
+  const pathScope = /^\/(sasooness|km|bryan|ruy|henningsen)(?:\/|-api\/data$|$)/.exec(url.pathname);
   let effectivePreviewScope = previewScope;
   if (!!session && session.role === 'admin' && pathScope) {
     if (url.searchParams.get('view') === 'client') {
@@ -801,6 +804,15 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === '/henningsen-api/data') {
+    const full = henningsen.getData();
+    const data = wantsClientView ? clientView.simplifyLeads(full.leads, null, { program: false }) : full;
+    if (wantsClientView) data.invoices = full.invoices || [];
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(withBilling(data, ['henningsen'])));
+    return;
+  }
+
   // Admin-only, no client view — internal report, same as Walker.
   if (url.pathname === '/b2b-api/data') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -843,6 +855,7 @@ const server = http.createServer((req, res) => {
   if (rel === '/km') { res.writeHead(301, { Location: '/km/' }); res.end(); return; }
   if (rel === '/bryan') { res.writeHead(301, { Location: '/bryan/' }); res.end(); return; }
   if (rel === '/ruy') { res.writeHead(301, { Location: '/ruy/' }); res.end(); return; }
+  if (rel === '/henningsen') { res.writeHead(301, { Location: '/henningsen/' }); res.end(); return; }
   if (rel === '/walker') { res.writeHead(301, { Location: '/walker/' }); res.end(); return; }
   if (rel === '/walker-data') { res.writeHead(301, { Location: '/walker-data/' }); res.end(); return; }
   if (rel === '/b2b') { res.writeHead(301, { Location: '/b2b/' }); res.end(); return; }
@@ -855,9 +868,10 @@ const server = http.createServer((req, res) => {
   else if (rel.startsWith('/b2b/')) { root = 'b2b-public'; rel = rel.slice('/b2b'.length); }
   else if (rel.startsWith('/overview/')) { root = 'overview-public'; rel = rel.slice('/overview'.length); }
   else if (rel.startsWith('/ruy/') && !wantsClientView) { root = 'ruy-public'; rel = rel.slice('/ruy'.length); }
+  else if (rel.startsWith('/henningsen/') && !wantsClientView) { root = 'henningsen-public'; rel = rel.slice('/henningsen'.length); }
   // A client-role session gets the shared, limited client-view app instead of the internal one
   // admins see at the same URL. Ruy uses that same limited app.
-  else if (wantsClientView && (rel.startsWith('/sasooness/') || rel.startsWith('/km/') || rel.startsWith('/bryan/') || rel.startsWith('/ruy/'))) {
+  else if (wantsClientView && (rel.startsWith('/sasooness/') || rel.startsWith('/km/') || rel.startsWith('/bryan/') || rel.startsWith('/ruy/') || rel.startsWith('/henningsen/'))) {
     const scope = rel.split('/')[1];
     root = 'client-public'; rel = rel.slice(('/' + scope).length);
   }
@@ -881,10 +895,10 @@ const server = http.createServer((req, res) => {
     // stale script after the next deploy — short-lived but still cuts refetches when someone
     // bounces between dashboards within the same few minutes. Images/icons change far less often
     // and are safe to hold onto longer.
-    // /sasooness/, /km/, /bryan/ and /ruy/ serve two different apps at the same URLs (internal,
+    // /sasooness/, /km/, /bryan/, /ruy/ and /henningsen/ serve two different apps at the same URLs (internal,
     // or the client view when previewing/logged in as the client), so the browser must never
     // reuse a cached copy there — a cached admin app.js on the client page crashes it, and vice versa.
-    const sharedUrl = root === 'client-public' || root === 'sasooness-public' || root === 'km-public' || root === 'bryan-public' || root === 'ruy-public';
+    const sharedUrl = root === 'client-public' || root === 'sasooness-public' || root === 'km-public' || root === 'bryan-public' || root === 'ruy-public' || root === 'henningsen-public';
     const cacheControl = rel === '/' ? 'no-cache'
       : sharedUrl ? 'no-store'
       : (ext === '.png' || ext === '.svg' || ext === '.ico') ? 'public, max-age=86400'
@@ -912,6 +926,7 @@ schedulePoll(pollSasoonessAndSync, POLL_MS, 10 * 1000);
 schedulePoll(() => km.pollAll(), POLL_MS, 20 * 1000);
 schedulePoll(() => bryan.pollAll(), POLL_MS, 30 * 1000);
 schedulePoll(() => ruy.pollAll(), POLL_MS, 40 * 1000);
+schedulePoll(() => henningsen.pollAll(), POLL_MS, 45 * 1000);
 schedulePoll(() => b2b.pollAll(), POLL_MS, 50 * 1000);
 // Bryan / Ruy / KM / B2B "View in Spreadsheet" exports — each one rewrites itself at most every
 // 5 minutes (throttled inside), and waits until its dashboard's first poll (and spend) has landed.

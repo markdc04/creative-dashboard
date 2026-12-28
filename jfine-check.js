@@ -79,6 +79,41 @@ assert.strictEqual(rolled[1].leads, 1);
 assert.strictEqual(rolled[1].label, '2nd Invoice');
 assert.strictEqual(packConfig.ruyInvoiceGroupSelector(), 'optgroup[data-invoices]');
 
+function packMember(pack, n, date, signed) {
+  return {
+    leadId: 'P' + String(pack).padStart(2, '0') + '-' + String(n).padStart(3, '0'),
+    pack: 'Pack 0' + pack, createdDate: date,
+    name: 'Lead ' + pack + '-' + n, email: 'p' + pack + 'l' + n + '@example.com',
+    phone: String(6105552000 + pack * 100 + n),
+    status: signed ? 'Signed' : 'Reviewing', note: '',
+  };
+}
+const overflowPack1 = [];
+for (let n = 1; n <= 10; n++) overflowPack1.push(packMember(1, n, '2026-12-' + String(20 + Math.min(n, 8)).padStart(2, '0'), n <= 3));
+const overflowPack2 = [packMember(2, 1, '2026-12-28', false), packMember(2, 2, '2026-12-29', false)];
+const overflowTagged = jfine.assignPackInvoices(overflowPack1.concat(overflowPack2));
+const overflowSummary = packConfig.jfineInvoiceSummary(overflowTagged);
+assert.deepStrictEqual(overflowSummary.map((s) => s.label), ['1st Invoice']);
+assert.strictEqual(overflowSummary[0].leads, 12, 'Pack 02 stays on the 1st Invoice while Pack 01 has fewer than 6 signed cases');
+assert.strictEqual(overflowSummary[0].signed, 3);
+assert.ok(overflowTagged.every((l) => l.invoice === 1));
+assert.strictEqual(packConfig.jfineFigures(overflowTagged, { start: null, end: null }).invoice, 1);
+assert.strictEqual(packConfig.jfineFigures(overflowTagged, { start: null, end: null }).cycleLeads, 12);
+assert.strictEqual(packConfig.jfineFigures(overflowTagged, { start: null, end: null }).remainingCases, 3);
+
+const sixthOnPack2 = overflowPack1.concat([
+  packMember(2, 1, '2026-12-28', true),
+  packMember(2, 2, '2026-12-28', true),
+  packMember(2, 3, '2026-12-29', true),
+  packMember(2, 4, '2026-12-30', false),
+]);
+const sixthSummary = packConfig.jfineInvoiceSummary(jfine.assignPackInvoices(sixthOnPack2));
+assert.deepStrictEqual(sixthSummary.map((s) => s.number), [1, 2]);
+assert.strictEqual(sixthSummary[0].signed, 6);
+assert.strictEqual(sixthSummary[0].leads, 13);
+assert.strictEqual(sixthSummary[1].leads, 1);
+assert.strictEqual(sixthSummary[1].label, '2nd Invoice');
+
 const jfineRow = dealSheets.detailRecord({
   client_key: 'jfine', pack_leads: '75', price_per_lead: '265', cap: '72', cap_period: '',
   amount_paid: '$19,100', paid_date: '2026-12-09',

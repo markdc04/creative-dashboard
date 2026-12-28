@@ -210,10 +210,70 @@ const viaTab = rollover({
   pack2: pack2,
   pack3: [member(3, 1, '2027-01-04'), member(3, 2, '2027-01-05', { signed: true })],
 });
-assert.deepStrictEqual(viaTab.map((s) => s.label), ['1st Invoice', '2nd Invoice', '3rd Invoice']);
-assert.strictEqual(viaTab[1].leads, 47);
-assert.strictEqual(viaTab[1].signed, 5);
-assert.strictEqual(viaTab[2].leads, 2);
+assert.deepStrictEqual(viaTab.map((s) => s.label), ['1st Invoice', '2nd Invoice']);
+assert.strictEqual(viaTab[1].leads, 49, 'Pack 03 stays on the 2nd Invoice while Pack 02 has fewer than 7 signed cases');
+assert.strictEqual(viaTab[1].signed, 6);
+assert.ok(!viaTab.some((s) => s.number === 3), 'a Pack 03 tab does not open a 3rd Invoice by itself');
+
+// Live shape: Pack 02 filled to 50 leads with 6 signed cases, then Pack 03
+// received 8 more leads and 0 signed cases. Those 58 leads stay on the 2nd Invoice.
+const livePack2 = [];
+const livePack2Signed = new Set([1, 20, 33, 41, 45, 50]);
+for (let n = 1; n <= 50; n++) {
+  let date = '2026-12-14';
+  if (n <= 2) date = '2026-12-11';
+  if (n === 45) date = '2026-12-06';
+  if (n >= 46) date = '2026-12-21';
+  livePack2.push(member(2, n, date, { signed: livePack2Signed.has(n) }));
+}
+const livePack3 = [];
+for (let n = 1; n <= 8; n++) {
+  livePack3.push(member(3, n, n === 1 ? '2026-12-22' : (n <= 5 ? '2026-12-23' : (n <= 7 ? '2026-12-24' : '2026-12-25'))));
+}
+const liveRows = [member(1, 1, '2026-11-16', { signed: true })].concat(livePack2, livePack3);
+const liveTagged = ruy.assignPackInvoices(liveRows);
+const liveSummary = packConfig.ruyInvoiceSummary(liveTagged);
+assert.deepStrictEqual(liveSummary.map((s) => s.label), ['1st Invoice', '2nd Invoice']);
+assert.strictEqual(liveSummary[1].leads, 58);
+assert.strictEqual(liveSummary[1].signed, 6);
+assert.strictEqual(liveSummary[1].open, true);
+assert.ok(liveTagged.filter((l) => /^P03-/.test(l.leadId)).every((l) => l.invoice === 2));
+const liveFigures = packConfig.ruyFigures(liveTagged, { start: null, end: null });
+assert.strictEqual(liveFigures.invoice, 2);
+assert.strictEqual(liveFigures.invoiceLabel, '2nd Invoice');
+assert.strictEqual(liveFigures.cycleLeads, 58);
+assert.strictEqual(liveFigures.cycleSigned, 6);
+assert.strictEqual(liveFigures.remainingCases, 1);
+assert.strictEqual(packConfig.ruyFigures(liveTagged, { invoice: 2 }).cycleLeads, 58);
+assert.strictEqual(packConfig.ruyPackLine(liveTagged).signed, 6);
+assert.strictEqual(packConfig.ruyPackLine(liveTagged).remaining, 1);
+
+// The 7th signed case can land on Pack 03. That lead stays on the 2nd Invoice;
+// only later leads open the 3rd Invoice.
+const seventhOnPack3 = rollover({
+  pack2: livePack2,
+  pack3: livePack3.concat([
+    member(3, 9, '2026-12-26', { signed: true }),
+    member(3, 10, '2026-12-27'),
+  ]),
+});
+assert.deepStrictEqual(seventhOnPack3.map((s) => s.number), [1, 2, 3]);
+assert.strictEqual(seventhOnPack3[1].signed, 7);
+assert.strictEqual(seventhOnPack3[1].leads, 59);
+assert.strictEqual(seventhOnPack3[2].leads, 1);
+assert.strictEqual(seventhOnPack3[2].label, '3rd Invoice');
+
+// The 7th signed case can also land on Pack 02. Pack 03 then belongs to the 3rd Invoice.
+const pack2Complete = livePack2.concat([member(2, 51, '2026-12-21', { signed: true })]);
+const seventhOnPack2 = rollover({
+  pack2: pack2Complete,
+  pack3: livePack3,
+});
+assert.deepStrictEqual(seventhOnPack2.map((s) => s.number), [1, 2, 3]);
+assert.strictEqual(seventhOnPack2[1].signed, 7);
+assert.strictEqual(seventhOnPack2[1].leads, 51);
+assert.strictEqual(seventhOnPack2[2].leads, 8);
+assert.strictEqual(seventhOnPack2[2].signed, 0);
 
 const fourth = [];
 for (let n = 1; n <= 15; n++) {

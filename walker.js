@@ -3,9 +3,9 @@
 // reporting and the admin panel. Logic is copied as close to verbatim as possible; see the
 // original repo (github.com/markdc04/walker-dashboard) for the full app this came from.
 const https = require('https');
-const zlib = require('zlib');
 const { computeCorrectedCampaigns, computeLateQmvaCorrelation, computeCampaignTrends } = require('./walker-dashboard_sync');
 const { withRetry } = require('./walker-rate_limit');
+const { fetchText } = require('./csv-utils');
 
 // Dashboard workbook ("WALKER - AGENCY PROFIT DASHBOARD") — separate, independently-maintained
 // source for Global PPL / NW & CA PPL. Not the same data or update cadence as the Live tabs below;
@@ -225,41 +225,13 @@ const QMVA_FIELDS = {
 // sheets — per the user: "if the campaign name does have LOUDRCA/PPL/WAGENCY, get all the ads
 // running that day and the ad spend, so no revenue at all so negative profit."
 const VERTICAL_CAMPAIGN_PATTERN = { nw: /PPL/i, ca: /LOUDRCA/i, agency: /WAGENCY/i };
-// 60s instead of 8s — cuts how often server.js fetches Google's CSV export. Render's billing
-// page shows the free-tier 5 GB/month cap was blown almost entirely by "Service-Initiated"
-// bandwidth (5.32 of 7.13 GB) — i.e. these outbound fetches to Google, not traffic served to
-// dashboard visitors ("HTTP Responses" was only 1.81 GB, which gzip below also now shrinks).
+// 60s instead of 8s — cuts how often these tabs are re-read.
 const POLL_MS = 60000;
 
 let cache = {}; // key -> { rows, csvHash }
 
 function csvUrl(docId, gid) {
   return `https://docs.google.com/spreadsheets/d/${docId}/export?format=csv&gid=${gid}`;
-}
-
-function fetchText(url, redirects = 5) {
-  return new Promise((resolve, reject) => {
-    // Google's CSV export honors Accept-Encoding — these CSVs are highly repetitive text, so
-    // asking for gzip shrinks the "Service-Initiated" bandwidth that blew Render's free-tier cap
-    // (these outbound fetches to Google, not traffic served to visitors, was 5.32 of the 7.13 GB
-    // used against the 5 GB/month limit).
-    const req = https.get(url, { headers: { 'Accept-Encoding': 'gzip' } }, (res) => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
-        res.resume();
-        return resolve(fetchText(res.headers.location, redirects - 1));
-      }
-      const isGzip = (res.headers['content-encoding'] || '').includes('gzip');
-      const stream = isGzip ? res.pipe(zlib.createGunzip()) : res;
-      const chunks = [];
-      stream.on('data', (chunk) => chunks.push(chunk));
-      stream.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      stream.on('error', reject);
-    });
-    req.on('error', reject);
-    // Google's export CDN occasionally hangs indefinitely on a redirected/large-sheet request —
-    // without this, a stuck request never resolves or rejects, so its tab silently stops polling.
-    req.setTimeout(15000, () => req.destroy(new Error('request timed out')));
-  });
 }
 
 // Minimal RFC4180-ish CSV parser (handles quoted fields with commas/newlines/escaped quotes)

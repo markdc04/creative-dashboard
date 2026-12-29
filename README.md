@@ -3,14 +3,16 @@
 Live ad creative performance dashboard for Loudr Media, sourced directly from the
 **Ad_Creative_Tracker** Google Sheet (`Creative Tracker 1` tab).
 
-No database, no build step, no external API keys — the server polls the sheet's public
-CSV export every 15 seconds and pushes changes to connected browsers over Server-Sent
-Events, so the dashboard updates within seconds of an edit to the spreadsheet.
+No database and no build step. The server reads Google Sheets through the
+authenticated Sheets API when `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET`, and
+`OAUTH_REFRESH_TOKEN` are set, and falls back to the public CSV export only if
+that read fails. Connected browsers get updates over Server-Sent Events.
 
 ## Requirements
 
-The source sheet must stay shared as **"Anyone with the link can view"** — the server
-reads it via Google's CSV export endpoint, which needs no service account or API key.
+Production needs the dashboard OAuth credential above, with access to every
+workbook the dashboards read. Public "anyone with the link" sharing is only a
+fallback.
 
 ## Run locally
 

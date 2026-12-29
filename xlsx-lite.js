@@ -1,8 +1,7 @@
 // Just enough of the .xlsx (zip of XML) format to read cell font colors — nothing else in this
 // codebase needs a real xlsx parser, and pulling in a library would break the project's
-// no-dependencies convention. Google's CSV/gviz exports never carry formatting, but the .xlsx
-// export does, and it's reachable from the same public "anyone with the link can view" sharing
-// that the CSV exports already rely on.
+// no-dependencies convention. Google's CSV/gviz exports never carry formatting. Status colors
+// are read from the Sheets API when OAuth is configured; the public xlsx export is the fallback.
 const https = require('https');
 const zlib = require('zlib');
 
@@ -80,9 +79,17 @@ function parseSharedStrings(xml) {
   return items.map((si) => (si.match(/<t[^>]*>([\s\S]*?)<\/t>/g) || []).map((t) => t.replace(/<[^>]*>/g, '')).join(''));
 }
 
-// Reads one column's per-row font color from the first worksheet of a public Google Sheet's xlsx
-// export. Returns a Map<rowNumber, hexColor|null> for that column (e.g. "E").
+// Reads one column's per-row font color from the first worksheet. Prefers the
+// authenticated Sheets API (cell formats) so a private workbook still works;
+// the public xlsx export is the fallback.
 async function readColumnColors(docId, column) {
+  const sheetsRead = require('./sheets-read');
+  if (sheetsRead.oauthConfigured()) {
+    try { return await sheetsRead.readColumnColors(docId, column); }
+    catch (err) {
+      console.warn(`[${new Date().toISOString()}] Sheets API status colors failed (${err.message}) — trying the public xlsx export`);
+    }
+  }
   const buf = await fetchBuffer(`https://docs.google.com/spreadsheets/d/${docId}/export?format=xlsx`);
   const files = readZipEntries(buf, ['xl/styles.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet1.xml']);
   const fontColors = parseFontColors(files['xl/styles.xml'] || '');

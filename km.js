@@ -1,9 +1,12 @@
-// KM Law Firm PLLC — signed cases come from the "Getloud Active Client" workbook's ALL CLIENT
-// CASES tab (KM's own block). Each converted intake is its own case. Leads before CUTOFF come from that workbook's ALL LEADS tab
-// (Sub account "km law", one row per person). Leads on and after CUTOFF come from the
-// "KM Law (PA)" tab of a separate workbook, one row per person. Ad spend is the KM Law Meta
-// campaign (shared Meta export) plus the Google campaign that includes KM, filtered out of the
-// main tracker's already-fetched spend. The fee and ad budget still come from the KM Law tab.
+// KM Law Firm PLLC — signed cases before SIGNED_CUTOFF come from the "Getloud Active Client"
+// workbook's ALL CLIENT CASES tab (KM's own block). Each converted intake is its own case.
+// Signed cases on and after SIGNED_CUTOFF come from the n8n tab of the STUDIO AUTOMATED
+// workbook, counted once per name + conversion date. Leads before CUTOFF come from that
+// workbook's ALL LEADS tab (Sub account "km law", one row per person). Leads on and after
+// CUTOFF come from the "KM Law (PA)" tab of a separate workbook, one row per person. Ad spend
+// is the KM Law Meta campaign (shared Meta export) plus the Google campaign that includes KM,
+// filtered out of the main tracker's already-fetched spend. The fee and ad budget still come
+// from the KM Law tab.
 const https = require('https');
 const { csvUrl, fetchText, parseCSVRows, parseCSV, num, toISODate, phone10 } = require('./csv-utils');
 const { metaDailyFor } = require('./meta-spend');
@@ -11,8 +14,16 @@ const { metaDailyFor } = require('./meta-spend');
 const WORKBOOK_ID = '1rYN9P0oVlEwlxpk53ZqDDGIcZ9154bm-k709KUMIT_A';
 const ALL_LEADS_GID = '1706081278';
 const ALL_CASES_GID = '722868032';
+const ALL_CASES_TAB = 'ALL CLIENT CASES';
 // KM Law tab: holds the per-lead marketing fee ("$/Lead") and the monthly "AD Budget".
 const KM_TAB_GID = '0';
+// STUDIO AUTOMATED, tab "KM LAW Automated Signed Cases  n8n" (two spaces before n8n).
+// Conversion date is column B. The sheet is private, so a failed public CSV export
+// falls back to the dashboard OAuth credential.
+const N8N_DOC_ID = '1hFoTqbXqnwcpk3vWnSqgkswe-ayAQXqFhiEGVy0C9qo';
+const N8N_GID = '1887124974';
+const N8N_TAB = 'KM LAW Automated Signed Cases  n8n';
+const SIGNED_CUTOFF = '2026-12-01';
 // "Walker PPL Leads - loudrnwcpa", tab "KM Law (PA)". Not a public sheet (CSV export is 401),
 // so pollAll reads it with the dashboard OAuth credential. The whole tab is KM Law.
 const NEW_LEADS_DOC_ID = '1yu4UlX3wwe11NZvDO1RZ2S5vFMAcGHTOISRNVULq1l0';
@@ -25,7 +36,7 @@ const math = require('./shared/client-math');
 const PA_CAMPAIGN_ID = math.PA_SHARED_CAMPAIGN_ID;
 const PA_CAMPAIGN_NAME = math.PA_SHARED_CAMPAIGN_NAME;
 
-let cache = { cases: [], leadsDaily: [], googleDaily: [], googleOtherDaily: [], paDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null, lastError: null };
+let cache = { cases: [], leadsDaily: [], googleDaily: [], googleOtherDaily: [], paDaily: [], metaDaily: [], settings: { feePerLead: 35, monthlyAdBudget: 20000 }, updatedAt: null, lastError: null, casesError: null };
 let adNames = new Map(); // adId -> ad name, learned from the main tracker's rows
 
 function isPaSharedCampaign(r) {
@@ -56,10 +67,15 @@ function jfineLeadsByDate() {
   catch (err) { return new Map(); }
 }
 
-// Days with no J Fine leads stay 100% KM, including every historical day before
-// J Fine launched. Once J Fine has real leads that day, KM keeps only its share.
+function overflowLeadsByDate() {
+  try { return require('./pa-overflow').getLeadsByDate(); }
+  catch (err) { return new Map(); }
+}
+
+// CPL that day is PA spend ÷ (KM + J Fine real leads + PA overflow). KM keeps
+// CPL × KM leads. A day with no J Fine leads and no overflow stays 100% KM.
 function splitGoogleDaily() {
-  const paShare = math.paSharedSpend(cache.paDaily, cache.leadsDaily, jfineLeadsByDate(), 'km');
+  const paShare = math.paSharedSpend(cache.paDaily, cache.leadsDaily, jfineLeadsByDate(), 'km', overflowLeadsByDate());
   return mergeGoogleDaily(cache.googleOtherDaily, paShare);
 }
 
@@ -75,11 +91,23 @@ function mergeGoogleDaily(otherDaily, paDaily) {
 // the same person counts again. A row the sheet worker moved out is blank in A–D; campaign,
 // ad set, and ad formulas in E–G can still show a value and must not create a case.
 // The AD column holds either an ad ID or a plain ad name; IDs are resolved to names when known.
+function cleanCell(v) {
+  return String(v || '').replace(/[\u200b\ufeff]/g, '').trim();
+}
+function normCaseName(v) {
+  return cleanCell(v).toLowerCase().replace(/\s+/g, ' ');
+}
+function valuesToCsv(values) {
+  return (values || []).map((row) => (row || []).map((cell) => {
+    const s = String(cell == null ? '' : cell);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }).join(',')).join('\n');
+}
+
 function parseCases(csv) {
   const cases = [];
-  const clean = (v) => String(v || '').replace(/[\u200b\ufeff]/g, '').trim();
   for (const r of parseCSVRows(csv).slice(2)) {
-    const cells = r.map(clean);
+    const cells = r.map(cleanCell);
     const [intake, conversion, name, email, , , ad] = cells;
     if (![intake, conversion, name, email].some(Boolean)) continue;
     const conversionDate = toISODate(conversion);
@@ -87,6 +115,51 @@ function parseCases(csv) {
     cases.push({ name, email: email.toLowerCase(), intakeDate: toISODate(intake), conversionDate, ad });
   }
   return cases;
+}
+
+// n8n tab: one header row. Conversion date is column B, name is column C.
+// Duplicate name + conversion date rows count once. Rows before `since` are dropped
+// when since is set; combineSignedCases uses SIGNED_CUTOFF for that.
+function parseN8nCaseRows(rows, opts) {
+  const since = opts && opts.since;
+  const cases = [];
+  const seen = new Set();
+  const list = rows || [];
+  let start = 0;
+  if (list.length) {
+    const first = (list[0] || []).map(cleanCell);
+    const head = (first[0] + ' ' + first[1]).toLowerCase();
+    if (head.includes('intake') || head.includes('conversion')) start = 1;
+  }
+  for (const r of list.slice(start)) {
+    const cells = (r || []).map(cleanCell);
+    const conversionDate = toISODate(cells[1]);
+    const name = cells[2] || '';
+    if (!conversionDate || !name) continue;
+    if (since && conversionDate < since) continue;
+    const key = normCaseName(name) + '|' + conversionDate;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cases.push({
+      name,
+      email: (cells[3] || '').toLowerCase(),
+      intakeDate: toISODate(cells[0]),
+      conversionDate,
+      ad: cells[6] || '',
+    });
+  }
+  return cases;
+}
+function parseN8nCases(csv, opts) {
+  return parseN8nCaseRows(parseCSVRows(csv), opts);
+}
+
+// Pre-cutoff history stays on ALL CLIENT CASES so November and all-time counts
+// do not move. From SIGNED_CUTOFF, only the n8n tab counts.
+function combineSignedCases(historyCases, n8nCases) {
+  const pre = (historyCases || []).filter((c) => c.conversionDate && c.conversionDate < SIGNED_CUTOFF);
+  const post = (n8nCases || []).filter((c) => c.conversionDate && c.conversionDate >= SIGNED_CUTOFF);
+  return pre.concat(post);
 }
 
 // Each figure sits directly under its label cell ("$/Lead" -> 35, "AD Budget" -> 20000), so find the
@@ -145,7 +218,10 @@ function parseLeadsDaily(csv) {
 }
 
 // Reads use the dashboard's read-only Sheets credential (OAUTH_CLIENT_ID/SECRET/REFRESH_TOKEN),
-// same token exchange as overview.js. The new workbook is not shared publicly.
+// same token exchange as overview.js. Private workbooks fall back to this after CSV export fails.
+function oauthConfigured() {
+  return !!(process.env.OAUTH_CLIENT_ID && process.env.OAUTH_CLIENT_SECRET && process.env.OAUTH_REFRESH_TOKEN);
+}
 let token = null, tokenExpiry = 0;
 function getAccessToken() {
   if (token && Date.now() < tokenExpiry - 60000) return Promise.resolve(token);
@@ -207,6 +283,87 @@ function fetchNewLeadsValues() {
   return rangeReady.then((range) => getJson(
     `https://sheets.googleapis.com/v4/spreadsheets/${NEW_LEADS_DOC_ID}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`
   ).then((j) => j.values || []));
+}
+
+const cachedTabRanges = new Map();
+function fetchTabValues(docId, gid, fallbackTitle, cols) {
+  const key = docId + ':' + gid;
+  const rangeReady = cachedTabRanges.has(key)
+    ? Promise.resolve(cachedTabRanges.get(key))
+    : getJson(`https://sheets.googleapis.com/v4/spreadsheets/${docId}?fields=${encodeURIComponent('sheets.properties')}`).then((meta) => {
+      const found = (meta.sheets || []).find((s) => String(((s || {}).properties || {}).sheetId) === String(gid));
+      const title = (found && found.properties && found.properties.title) || fallbackTitle;
+      const range = `'${String(title).replace(/'/g, "''")}'!${cols || 'A:H'}`;
+      cachedTabRanges.set(key, range);
+      return range;
+    });
+  return rangeReady.then((range) => getJson(
+    `https://sheets.googleapis.com/v4/spreadsheets/${docId}/values/${encodeURIComponent(range)}?valueRenderOption=FORMATTED_VALUE`
+  ).then((j) => j.values || []));
+}
+
+function looksLikeCsv(text) {
+  return !!(text && !String(text).trimStart().startsWith('<'));
+}
+
+// Public CSV first. If that export is 401, HTML, or otherwise unreadable, read the
+// same tab over the Sheets API with the production OAuth credential.
+async function fetchCsvOrValues(docId, gid, title, cols) {
+  let csvErr = null;
+  try {
+    const csv = await fetchText(csvUrl(gid, docId));
+    if (looksLikeCsv(csv)) return { csv, values: parseCSVRows(csv) };
+    csvErr = new Error('CSV is not readable');
+  } catch (err) {
+    csvErr = err;
+  }
+  if (!oauthConfigured()) throw csvErr;
+  console.warn(`[${new Date().toISOString()}] sheet ${gid} CSV failed (${csvErr.message}) — trying Sheets API`);
+  const values = await fetchTabValues(docId, gid, title, cols);
+  return { csv: valuesToCsv(values), values };
+}
+
+async function fetchHistoryCases() {
+  const got = await fetchCsvOrValues(WORKBOOK_ID, ALL_CASES_GID, ALL_CASES_TAB, 'A:H');
+  return parseCases(got.csv);
+}
+
+async function fetchN8nCases() {
+  const got = await fetchCsvOrValues(N8N_DOC_ID, N8N_GID, N8N_TAB, 'A:H');
+  return parseN8nCaseRows(got.values, { since: SIGNED_CUTOFF });
+}
+
+// previous is kept when the n8n tab cannot be read. History prefers a fresh ALL CLIENT
+// CASES read, then the last known pre-cutoff cases, so a 401 on the old workbook does
+// not blank November.
+async function nextSignedCases(previous) {
+  let history = null;
+  let historyErr = null;
+  try { history = await fetchHistoryCases(); }
+  catch (err) { historyErr = err; }
+
+  let n8n = null;
+  let n8nErr = null;
+  try { n8n = await fetchN8nCases(); }
+  catch (err) { n8nErr = err; }
+
+  if (!n8n || !n8n.length) {
+    return { cases: previous, reason: (n8nErr && n8nErr.message) || 'n8n signed cases empty' };
+  }
+
+  let pre = [];
+  if (history && history.filter((c) => c.conversionDate < SIGNED_CUTOFF).length >= 20) {
+    pre = history;
+  } else {
+    pre = previous || [];
+    if (historyErr) console.warn(`[${new Date().toISOString()}] KM ALL CLIENT CASES history failed (${historyErr.message}) — keeping last known-good pre-${SIGNED_CUTOFF} cases`);
+  }
+  const combined = combineSignedCases(pre, n8n);
+  const preCount = combined.filter((c) => c.conversionDate < SIGNED_CUTOFF).length;
+  if (preCount < 20) {
+    return { cases: previous && previous.length ? previous : combined, reason: 'pre-' + SIGNED_CUTOFF + ' history looks broken (' + preCount + ')' };
+  }
+  return { cases: combined, reason: '' };
 }
 
 // Date cells look like "2026-10-06 4:03:08"; the day is the first 10 characters, as written.
@@ -303,21 +460,19 @@ function nextLeadsDaily(previous, leadsCsv, newValues) {
 
 async function pollAll() {
   try {
-    const [casesCsv, leadsCsv, kmTabCsv, metaDaily] = await Promise.all([
-      fetchText(csvUrl(ALL_CASES_GID, WORKBOOK_ID)),
-      fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID)),
-      fetchText(csvUrl(KM_TAB_GID, WORKBOOK_ID)),
-      metaDailyFor(CAMPAIGN_PATTERN),
-    ]);
-    const cases = parseCases(casesCsv);
-    // A broken export (sharing turned off, formula error) comes back tiny or as HTML — keep the
-    // last good data rather than blanking the page. Cases, fee, budget, and spend still update
-    // when only the new leads workbook fails.
-    if (cases.length >= 20) cache.cases = cases; else console.warn(`[${new Date().toISOString()}] KM cases tab looks broken (${cases.length}) — keeping last known-good`);
-    const settings = parseSettings(kmTabCsv);
-    cache.settings = { feePerLead: settings.feePerLead || cache.settings.feePerLead, monthlyAdBudget: settings.monthlyAdBudget || cache.settings.monthlyAdBudget };
+    const metaDaily = await metaDailyFor(CAMPAIGN_PATTERN);
     cache.metaDaily = metaDaily;
+
     try {
+      const kmTabCsv = await fetchText(csvUrl(KM_TAB_GID, WORKBOOK_ID));
+      const settings = parseSettings(kmTabCsv);
+      cache.settings = { feePerLead: settings.feePerLead || cache.settings.feePerLead, monthlyAdBudget: settings.monthlyAdBudget || cache.settings.monthlyAdBudget };
+    } catch (err) {
+      console.warn(`[${new Date().toISOString()}] KM Law tab failed (${err.message}) — keeping last known-good fee and budget`);
+    }
+
+    try {
+      const leadsCsv = await fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID));
       const next = nextLeadsDaily(cache.leadsDaily, leadsCsv, await fetchNewLeadsValues());
       if (next.reason) {
         cache.newSheetError = next.reason;
@@ -328,10 +483,30 @@ async function pollAll() {
       }
     } catch (err) {
       cache.newSheetError = err.message;
-      console.warn(`[${new Date().toISOString()}] KM new leads sheet failed (${err.message}) — keeping last known-good leads`);
+      console.warn(`[${new Date().toISOString()}] KM leads sheet failed (${err.message}) — keeping last known-good leads`);
     }
-    cache.updatedAt = Date.now();
-    cache.lastError = null;
+
+    // Cases are fetched on their own so a 401 on the old workbook cannot block the n8n tab.
+    try {
+      const next = await nextSignedCases(cache.cases);
+      if (next.reason) {
+        cache.casesError = next.reason;
+        console.warn(`[${new Date().toISOString()}] KM signed cases look broken (${next.reason}) — keeping last known-good`);
+      } else {
+        cache.cases = next.cases;
+        cache.casesError = null;
+      }
+    } catch (err) {
+      cache.casesError = err.message;
+      console.warn(`[${new Date().toISOString()}] KM signed cases failed (${err.message}) — keeping last known-good`);
+    }
+
+    if (cache.cases.length) {
+      cache.updatedAt = Date.now();
+      cache.lastError = cache.casesError && cache.cases.length < 20 ? cache.casesError : null;
+    } else {
+      cache.lastError = cache.casesError || cache.lastError;
+    }
   } catch (err) {
     cache.lastError = err.message;
     console.error('KM poll error:', err.message);
@@ -340,7 +515,12 @@ async function pollAll() {
 
 function getData() {
   const cases = cache.cases.map((c) => ({ ...c, adName: adNames.get(c.ad) || c.ad }));
-  return { cases, leadsDaily: cache.leadsDaily, googleDaily: splitGoogleDaily(), paDaily: cache.paDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null };
+  return { cases, leadsDaily: cache.leadsDaily, googleDaily: splitGoogleDaily(), paDaily: cache.paDaily, metaDaily: cache.metaDaily, settings: cache.settings, updatedAt: cache.updatedAt, lastError: cache.lastError, newSheetError: cache.newSheetError || null, casesError: cache.casesError || null };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, parseCases, parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily, CUTOFF };
+module.exports = {
+  pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData,
+  parseCases, parseN8nCases, parseN8nCaseRows, combineSignedCases, nextSignedCases,
+  parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily,
+  CUTOFF, SIGNED_CUTOFF, N8N_DOC_ID, N8N_GID, N8N_TAB, ALL_CASES_GID, WORKBOOK_ID,
+};

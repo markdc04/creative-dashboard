@@ -14,6 +14,7 @@ const km = require('./km');
 const bryan = require('./bryan');
 const ruy = require('./ruy');
 const jfine = require('./jfine');
+const paOverflow = require('./pa-overflow');
 const henningsen = require('./henningsen');
 const b2b = require('./b2b');
 const clientView = require('./client-view');
@@ -941,6 +942,7 @@ schedulePoll(() => km.pollAll(), POLL_MS, 20 * 1000);
 schedulePoll(() => bryan.pollAll(), POLL_MS, 30 * 1000);
 schedulePoll(() => ruy.pollAll(), POLL_MS, 40 * 1000);
 schedulePoll(() => jfine.pollAll(), POLL_MS, 45 * 1000);
+schedulePoll(() => paOverflow.pollAll(), POLL_MS, 46 * 1000);
 schedulePoll(() => henningsen.pollAll(), POLL_MS, 48 * 1000);
 schedulePoll(() => b2b.pollAll(), POLL_MS, 50 * 1000);
 // Bryan / Ruy / KM / B2B "View in Spreadsheet" exports — each one rewrites itself at most every

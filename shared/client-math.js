@@ -219,32 +219,43 @@
     };
   }
 
-  // Shared PA campaign "W2 PA - General (including KM)". Split a day's spend by
-  // that day's KM + J Fine lead counts. A day with no J Fine leads stays 100% KM
-  // so historical KM totals do not move. A day with J Fine leads and no KM leads
-  // charges KM $0. `who` is 'km' or 'jfine'.
+  // Shared PA campaign "W2 PA - General (including KM)". CPL that day is spend
+  // divided by KM leads + J Fine real leads + PA overflow leads. KM and J Fine
+  // each keep CPL times their own leads. Overflow spend belongs to Walker PPL.
+  // A day with no J Fine leads and no overflow stays 100% KM. `who` is 'km',
+  // 'jfine', or 'overflow'.
   const PA_SHARED_CAMPAIGN_ID = '23755558220';
   const PA_SHARED_CAMPAIGN_NAME = 'W2 PA - General (including KM) - 04 15 26';
-  function paLeadShare(kmLeads, jfineLeads, who) {
-    const km = Math.max(0, Number(kmLeads) || 0);
-    const jf = Math.max(0, Number(jfineLeads) || 0);
+  function countOf(v) { return Math.max(0, Number(v) || 0); }
+  function asDateMap(src) {
+    if (src instanceof Map) return src;
+    return new Map(Object.entries(src || {}));
+  }
+  function paLeadShare(kmLeads, jfineLeads, who, overflowLeads) {
+    const km = countOf(kmLeads);
+    const jf = countOf(jfineLeads);
+    const ov = countOf(overflowLeads);
+    const total = km + jf + ov;
     if (who === 'jfine') {
-      if (!(jf > 0)) return 0;
-      const total = km + jf;
-      return total > 0 ? jf / total : 0;
+      if (!(jf > 0) || !(total > 0)) return 0;
+      return jf / total;
     }
-    if (!(jf > 0)) return 1;
-    const total = km + jf;
+    if (who === 'overflow') {
+      if (!(ov > 0) || !(total > 0)) return 0;
+      return ov / total;
+    }
+    if (!(jf > 0) && !(ov > 0)) return 1;
     return total > 0 ? km / total : 0;
   }
-  function paSharedSpend(paSpendDaily, kmLeadsDaily, jfineLeadsByDate, who) {
+  function paSharedSpend(paSpendDaily, kmLeadsDaily, jfineLeadsByDate, who, overflowLeadsByDate) {
     const kmByDate = new Map();
     for (const r of kmLeadsDaily || []) {
       if (r && r.date) kmByDate.set(r.date, (kmByDate.get(r.date) || 0) + (r.leads || 0));
     }
-    const jfMap = jfineLeadsByDate instanceof Map ? jfineLeadsByDate : new Map(Object.entries(jfineLeadsByDate || {}));
+    const jfMap = asDateMap(jfineLeadsByDate);
+    const ovMap = asDateMap(overflowLeadsByDate);
     return (paSpendDaily || []).map((r) => {
-      const share = paLeadShare(kmByDate.get(r.date) || 0, jfMap.get(r.date) || 0, who);
+      const share = paLeadShare(kmByDate.get(r.date) || 0, jfMap.get(r.date) || 0, who, ovMap.get(r.date) || 0);
       return { date: r.date, spend: Math.round((r.spend || 0) * share * 100) / 100, campaignId: r.campaignId || PA_SHARED_CAMPAIGN_ID };
     });
   }

@@ -1,6 +1,6 @@
 (function () {
   const $ = (sel) => document.querySelector(sel);
-  const money = (n) => '$' + Math.round(n).toLocaleString('en-US');
+  const money = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const pct = (n) => (isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 1 }) : '0') + '%';
   const COLOR_SPEND = '#3987e5';
   const COLOR_LEADS = '#3987e5';
@@ -38,6 +38,7 @@
     const get = (t) => Number(parts.find((p) => p.type === t).value);
     return new Date(get('year'), get('month') - 1, get('day'));
   }
+  let openedDefaultInvoice = false;
   function invoiceOfKey(key) {
     const m = /^inv(\d+)$/.exec(key || '');
     return m ? Number(m[1]) : null;
@@ -120,6 +121,16 @@
       state.walker = d.walker || state.walker;
       if (window.LoudrPack) LoudrPack.render(d.billing);
       if (window.LoudrDetails) LoudrDetails.render(d.details);
+      if (!openedDefaultInvoice && window.LoudrPacks) {
+        const invoices = LoudrPacks.ruyInvoiceSummary(state.leads).filter((inv) => inv.leads > 0);
+        const open = invoices[invoices.length - 1];
+        if (open && open.number >= 3) {
+          const key = 'inv' + open.number;
+          const range = computeRange(key);
+          setRange(key, range.start, range.end);
+        }
+        openedDefaultInvoice = true;
+      }
       setLive(true);
     } catch (err) {
       setLive(false);
@@ -187,7 +198,13 @@
   // together), times the leads Ruy received that day. A day with no lead received is not charged.
   // Same function the Overview uses (shared/client-math.js, dateOf = createdDate).
   function dailyDeduction(leads) {
-    return ClientMath.sharedCampaignSpend(leads, state.walker, { dateOf: (l) => l.createdDate });
+    const computed = ClientMath.sharedCampaignSpend(leads, state.walker, { dateOf: (l) => l.createdDate });
+    const inv = invoiceOfKey(state.range.key);
+    if (!inv || !window.LoudrPacks) return computed;
+    const allTime = ClientMath.sharedCampaignSpend(state.leads, state.walker, { dateOf: (l) => l.createdDate }).total;
+    const locked = LoudrPacks.ruyInvoiceSpend(inv, allTime);
+    if (locked == null || !isFinite(locked)) return computed;
+    return { days: computed.days, total: locked };
   }
 
   // ================= KPI row =================

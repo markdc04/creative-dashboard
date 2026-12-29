@@ -124,7 +124,7 @@ function jfineRow(start, end) {
     costPerLead: leads.length ? spend / leads.length : null,
     costPerCase: signed.length ? spend / signed.length : null,
     orderOutsideRange: !!(figures.orderOutsideRange && revenue == null && !spendMissing),
-    source: 'J Fine pack tracker · signed cases toward 6, no lead cap · ad spend on Date received · PA campaign split with KM Law · $19,100 order'
+    source: 'J Fine pack tracker · signed cases toward 6, no lead cap · ad spend on Date received · PA campaign CPL split with KM Law and overflow · $19,100 order'
       + (spendMissing ? ' · shared PA spend has not loaded' : ''),
     error: spendMissing ? 'J Fine ad spend (shared PA campaign) has not loaded' : null,
     updatedAt: data.updatedAt,
@@ -274,7 +274,7 @@ function kmRow(start, end) {
     leads: leadsMissing ? null : leads, signed: cases.length,
     costPerLead: leads ? spend / leads : null,
     costPerCase: cases.length ? spend / cases.length : null,
-    source: 'KM dashboard · Marketing Fee is leads × the per-lead fee. Ad spend is the client’s and is not subtracted',
+    source: 'KM dashboard · signed cases before Dec 1 from ALL CLIENT CASES, from Dec 1 from the n8n signed-cases tab · Marketing Fee is leads × the per-lead fee. Ad spend is the client’s and is not subtracted',
     profitNote: 'Marketing fee. Client ad spend is not subtracted.',
     marginNote: 'No margin. Ad spend is the client’s.',
     error: note, updatedAt: data.updatedAt,

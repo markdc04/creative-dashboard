@@ -12,8 +12,10 @@
 //
 // Ad spend is J Fine's share of the shared PA campaign
 // "W2 PA - General (including KM) - 04 15 26" (Campaign ID 23755558220),
-// charged on Date received: day's PA spend ÷ (KM leads + J Fine leads) ×
-// J Fine leads. A day with spend and 0 J Fine leads charges J Fine $0.
+// charged on Date received: day's PA spend ÷ (KM leads + J Fine real leads +
+// PA overflow leads) × J Fine leads. Test rows stay out of that count. A day
+// with spend and 0 J Fine leads charges J Fine $0. Overflow spend stays with
+// Walker PPL.
 const https = require('https');
 const { parseCSVRows, toISODate, phone10 } = require('./csv-utils');
 const packConfig = require('./shared/pack-config');
@@ -138,6 +140,11 @@ function kmLeadsDaily() {
   catch (err) { return []; }
 }
 
+function overflowLeadsByDate() {
+  try { return require('./pa-overflow').getLeadsByDate(); }
+  catch (err) { return new Map(); }
+}
+
 function combinedLeadsDaily(jfineLeads) {
   const byDate = new Map();
   for (const r of kmLeadsDaily()) {
@@ -146,6 +153,10 @@ function combinedLeadsDaily(jfineLeads) {
   for (const l of jfineLeads || []) {
     if (!l.createdDate) continue;
     byDate.set(l.createdDate, (byDate.get(l.createdDate) || 0) + 1);
+  }
+  for (const [date, n] of overflowLeadsByDate()) {
+    if (!date) continue;
+    byDate.set(date, (byDate.get(date) || 0) + (n || 0));
   }
   return [...byDate.entries()].map(([date, leads]) => ({ campaignId: PA_CAMPAIGN_ID, date, leads, jfine: 0, km: 0 }));
 }
@@ -159,9 +170,11 @@ function getWalker() {
   const leadsDaily = combinedLeadsDaily(cache.leads);
   const kmByDate = new Map(kmLeadsDaily().map((r) => [r.date, r.leads || 0]));
   const jfByDate = leadsByDate(cache.leads);
+  const ovByDate = overflowLeadsByDate();
   for (const row of leadsDaily) {
     row.km = kmByDate.get(row.date) || 0;
     row.jfine = jfByDate.get(row.date) || 0;
+    row.overflow = ovByDate.get(row.date) || 0;
   }
   return {
     campaigns: [{ campaignId: PA_CAMPAIGN_ID, name: PA_CAMPAIGN_NAME }],

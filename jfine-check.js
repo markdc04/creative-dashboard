@@ -139,7 +139,8 @@ assert.strictEqual(oldTerms.fields.packLeads, null, 'signed-case change must not
 assert.strictEqual(oldTerms.fields.pricePerLead, null);
 assert.strictEqual(oldTerms.fields.cap, null);
 
-// PA spend split. 0 J Fine leads -> KM 100%, J Fine $0. Shared day sums to 100%.
+// PA spend split. 0 J Fine leads and 0 overflow -> KM 100%, J Fine $0.
+// Overflow joins the denominator; that share is not J Fine's.
 assert.strictEqual(math.paLeadShare(4, 0, 'km'), 1);
 assert.strictEqual(math.paLeadShare(4, 0, 'jfine'), 0);
 assert.strictEqual(math.paLeadShare(0, 0, 'km'), 1);
@@ -147,6 +148,9 @@ assert.strictEqual(math.paLeadShare(0, 0, 'jfine'), 0);
 assert.ok(Math.abs(math.paLeadShare(3, 1, 'km') - 0.75) < 1e-12);
 assert.ok(Math.abs(math.paLeadShare(3, 1, 'jfine') - 0.25) < 1e-12);
 assert.ok(Math.abs(math.paLeadShare(3, 1, 'km') + math.paLeadShare(3, 1, 'jfine') - 1) < 1e-12);
+assert.ok(Math.abs(math.paLeadShare(7, 0, 'km', 1) - 7 / 8) < 1e-12);
+assert.strictEqual(math.paLeadShare(7, 0, 'jfine', 1), 0);
+assert.ok(Math.abs(math.paLeadShare(4, 3, 'jfine', 0) - 3 / 7) < 1e-12);
 
 const paSpend = [
   { date: '2026-12-01', spend: 100 },
@@ -175,6 +179,21 @@ assert.ok(Math.abs(jfShare.find((r) => r.date === '2026-12-24').spend - 15) < 1e
 assert.ok(Math.abs(
   kmShare.find((r) => r.date === '2026-12-24').spend + jfShare.find((r) => r.date === '2026-12-24').spend - 60
 ) < 1e-9);
+
+const overflowDay = math.paSharedSpend(
+  [{ date: '2026-12-02', spend: 592.88 }],
+  [{ date: '2026-12-02', leads: 7 }],
+  new Map(),
+  'km',
+  new Map([['2026-12-02', 1]])
+);
+assert.strictEqual(overflowDay[0].spend, 518.77, 'Dec 2 overflow takes Marvin Gunn out of KM spend');
+assert.strictEqual(math.paSharedSpend(
+  [{ date: '2026-12-28', spend: 711.12 }],
+  [{ date: '2026-12-28', leads: 4 }],
+  new Map([['2026-12-28', 3]]),
+  'jfine'
+)[0].spend, 304.77);
 
 const spendLeads = [{
   createdDate: '2026-12-24', status: 'Reviewing',

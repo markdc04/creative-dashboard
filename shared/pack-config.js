@@ -7,13 +7,11 @@
 // charge was $25,750; revenue and budget use $25,000). client_details leaves
 // pack_leads, price_per_lead, cap, and cap_period blank.
 //
-// A signed-case invoice rolls to the next one once it holds 7 signed cases.
-// The lead that makes 7 stays on that invoice; later leads open the next
-// invoice. Pack 02 and every later overflow tab (Pack 03, Pack 04, …) stay
-// on the open signed-case invoice until that invoice reaches 7 signed cases.
-// A new Pack tab created at 50 leads does not open the next invoice. The
-// 3rd Invoice opens only after the 2nd Invoice has 7 signed cases and more
-// leads arrive. The same 7-signed-case split continues for later invoices.
+// Pack 02 is locked as the 2nd Invoice: the 50 Pack 02 leads plus Santiago
+// Saiz (P03-002), 7 signed cases, ad spend fixed at $9,949.89. Pack 01 spend
+// is locked at $8,596.09. Pack 03 and later overflow tabs are the open
+// signed-case invoice. A later invoice still splits after every 7 signed
+// cases. Pack 03 spend is all-time Daily Ad Spend minus the two locked packs.
 //
 // Leads that have no tracker tag (the unit fixtures, or a poll before the
 // tracker loads) still use the old Dec 8, 2026 cutoff. That path is only a
@@ -130,6 +128,9 @@
       priorPacks: [
         { n: 1, size: 50, price: 500 },
       ],
+      // Approved Dec 30, 2026. Pack 02 stays closed at these figures.
+      lockedSpend: { 1: 8596.09, 2: 9949.89 },
+      lockedSecondLeadIds: ['P03-002'],
       // Public Lead Pack Tracker. Tabs named "Pack 01 - Nov16" are discovered
       // at poll time; these gids are only the fallback if that page is down.
       trackerDocId: '1v7FaR0Ej-1kS_uuEKKT7UMgKE5mwJDcIuu8Ya9cFy9I',
@@ -375,15 +376,17 @@
       };
     },
     // `packs` is [{ n, title, leads }], already without rows that moved to another pack.
-    // Pack 1 is the 1st Invoice in full. Pack 2 and every later overflow tab feed
-    // the open signed-case invoice until it holds 7 signed cases. Leads are ordered
-    // by the date they were received, then by pack and pack id, so a lead dated
-    // before the 7th signed case stays even when its id was assigned later (P02-045).
+    // Pack 1 is the 1st Invoice in full. Pack 2 is locked: every Pack 02 lead plus
+    // P03-002. Pack 03 and later overflow tabs feed the open signed-case invoice
+    // until it holds 7 signed cases. Leads are ordered by the date they were
+    // received, then by pack and pack id.
     ruyInvoicesFromPacks: function (packs) {
       const goal = this.ruy.signedGoal;
+      const lockedSecond = new Set((this.ruy.lockedSecondLeadIds || []).map((id) => String(id).toUpperCase()));
       const sorted = (packs || []).slice().sort((a, b) => a.n - b.n || String(a.title || '').localeCompare(String(b.title || '')));
       const invoices = [];
-      const cycleLeads = [];
+      const secondLeads = [];
+      const laterLeads = [];
       for (const pack of sorted) {
         if (!pack || !(pack.n >= 1)) continue;
         const leads = (pack.leads || []).filter((l) => l && !ruyMovedAway(l.note)).slice().sort(byReceived);
@@ -395,10 +398,40 @@
           });
           continue;
         }
-        for (const l of leads) cycleLeads.push(Object.assign({}, l, { pack: pack.n }));
+        for (const l of leads) {
+          const row = Object.assign({}, l, { pack: pack.n });
+          if (pack.n === 2 || lockedSecond.has(String(l.leadId || '').toUpperCase())) secondLeads.push(row);
+          else laterLeads.push(row);
+        }
       }
-      cycleLeads.sort(byReceivedThenPack);
-      return invoices.concat(signedCaseInvoicesFromLeads(cycleLeads, goal, 2));
+      secondLeads.sort(byReceivedThenPack);
+      laterLeads.sort(byReceivedThenPack);
+      if (secondLeads.length) {
+        const signed = secondLeads.filter((l) => l.signed).length;
+        invoices.push({
+          number: 2, kind: 'signed-cases', pack: 2, signedGoal: goal, open: signed < goal,
+          leads: secondLeads.map((l) => Object.assign({}, l, {
+            invoice: 2, kind: 'signed-cases', signedGoal: goal, pack: l.pack,
+          })),
+        });
+      }
+      return invoices.concat(signedCaseInvoicesFromLeads(laterLeads, goal, 3));
+    },
+    ruyLockedSpend: function (invoice) {
+      const locked = this.ruy.lockedSpend || {};
+      const n = Number(invoice);
+      return locked[n] != null ? locked[n] : null;
+    },
+    // Invoice 1 and 2 stay at the approved locked spend. The open later invoice
+    // is all-time spend minus those locked packs, so it grows after Dec 28.
+    ruyInvoiceSpend: function (invoice, allTimeSpend) {
+      const n = Number(invoice);
+      const locked = this.ruyLockedSpend(n);
+      if (locked != null) return locked;
+      if (!(n >= 3) || allTimeSpend == null || !isFinite(allTimeSpend)) return allTimeSpend;
+      const first = this.ruyLockedSpend(1) || 0;
+      const second = this.ruyLockedSpend(2) || 0;
+      return Math.round((allTimeSpend - first - second) * 100) / 100;
     },
     // Flattened tracker rows used to tag CRM leads. Moved-away rows are already gone.
     ruyMembersFromInvoices: function (invoices) {

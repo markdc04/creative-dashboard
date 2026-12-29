@@ -144,9 +144,9 @@ function fetchOnce(url, redirectsLeft, extraHeaders, expectCsv) {
   });
 }
 
-// Up to 3 attempts. Retries 429, 5xx, an HTML page in place of a CSV, timeouts, and dropped
-// connections. A 404 or other non-retryable 4xx fails immediately.
-function fetchText(url, redirects = 5, extraHeaders = {}) {
+// Public CSV / gviz / htmlview. Used when OAuth is not configured, and as a
+// fallback if the authenticated Sheets API read fails.
+function fetchPublicText(url, redirects = 5, extraHeaders = {}) {
   const expectCsv = urlExpectsCsv(url);
   const maxAttempts = 3;
   let lastErr = null;
@@ -164,6 +164,23 @@ function fetchText(url, redirects = 5, extraHeaders = {}) {
     throw lastErr || new Error('fetch failed');
   };
   return run();
+}
+
+// Google Sheet CSV, gviz, and htmlview URLs go through the authenticated Sheets
+// API when OAuth is configured. YouTube and every other URL stay on the public
+// fetch. Public export is only the fallback.
+function fetchText(url, redirects = 5, extraHeaders = {}) {
+  const sheetsRead = require('./sheets-read');
+  if (sheetsRead.parseSheetUrl(url) && sheetsRead.oauthConfigured()) {
+    return sheetsRead.readSheetUrl(url).then((text) => {
+      if (text == null) return fetchPublicText(url, redirects, extraHeaders);
+      return text;
+    }).catch((err) => {
+      console.warn(`[${new Date().toISOString()}] Sheets API read failed for ${String(url || '').replace(/[\r\n]/g, '')} (${err.message}) — trying the public export`);
+      return fetchPublicText(url, redirects, extraHeaders);
+    });
+  }
+  return fetchPublicText(url, redirects, extraHeaders);
 }
 
 // Minimal RFC4180-ish CSV parser (handles quoted fields with commas/newlines/escaped quotes).

@@ -190,10 +190,10 @@ const overflowDay = math.paSharedSpend(
 assert.strictEqual(overflowDay[0].spend, 518.77, 'Dec 2 overflow takes Marvin Gunn out of KM spend');
 assert.strictEqual(math.paSharedSpend(
   [{ date: '2026-12-28', spend: 711.12 }],
-  [{ date: '2026-12-28', leads: 4 }],
+  [{ date: '2026-12-28', leads: 5 }],
   new Map([['2026-12-28', 3]]),
   'jfine'
-)[0].spend, 304.77);
+)[0].spend, 266.67);
 
 const spendLeads = [{
   createdDate: '2026-12-24', status: 'Reviewing',

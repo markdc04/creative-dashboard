@@ -366,6 +366,35 @@ async function nextSignedCases(previous) {
   return { cases: combined, reason: '' };
 }
 
+// A blank UTM campaign is common on real KM Law (PA) rows, so that alone is not junk.
+// Drop the row only when the campaign is blank AND the name, email, or phone is
+// obviously fake (tgugtuy ghyugyu / 262-626-2626). Disqualified stays counted.
+function fakeKmPhone(phone) {
+  const d = phone10(phone);
+  if (!d) return false;
+  if (/^(\d)\1{9}$/.test(d)) return true;
+  if (/^(\d{2})\1{4}$/.test(d)) return true;
+  if (/555(?:01\d{2}|1212)$/.test(d)) return true;
+  return false;
+}
+function fakeKmName(name) {
+  const n = normLeadName(name);
+  if (!n) return false;
+  if (/\b(?:test|asdf|qwerty|fake|junk)\b/.test(n)) return true;
+  if (!/[aeiouy]/.test(n)) return true;
+  return n.split(/\s+/).some((part) => part.length >= 6 && /(.{2,3})\1/.test(part));
+}
+function fakeKmEmail(email) {
+  const local = String(email || '').split('@')[0] || '';
+  if (!local) return false;
+  if (/^(?:test|asdf|fake|junk)/.test(local)) return true;
+  return local.length >= 6 && /(.{2,3})\1/.test(local);
+}
+function isJunkKmLead(name, email, phone, utmCampaign) {
+  if (String(utmCampaign || '').trim()) return false;
+  return fakeKmName(name) || fakeKmEmail(email) || fakeKmPhone(phone);
+}
+
 // Date cells look like "2026-10-06 4:03:08"; the day is the first 10 characters, as written.
 // Each person counts once: email or phone, otherwise name, and the earliest row is kept.
 function peopleFromKmSheet(values) {
@@ -377,6 +406,7 @@ function peopleFromKmSheet(values) {
   const nameCol = col('Name', 1);
   const emailCol = col('Email', 2);
   const phoneCol = col('Phone', 3);
+  const utmCol = col('UTM Campaign', 5);
   const people = [];
   const byEmail = new Map();
   const byPhone = new Map();
@@ -388,6 +418,7 @@ function peopleFromKmSheet(values) {
     const phone = phone10(row && row[phoneCol]);
     const name = normLeadName(row && row[nameCol]);
     if (!email && !phone && !name) continue;
+    if (isJunkKmLead(row && row[nameCol], row && row[emailCol], row && row[phoneCol], row && row[utmCol])) continue;
     const existing = (email && byEmail.get(email)) || (phone && byPhone.get(phone)) || ((!email && !phone && name) ? byName.get(name) : null) || null;
     const person = existing || { date, email, phone, name };
     if (!existing) people.push(person);
@@ -521,6 +552,6 @@ function getData() {
 module.exports = {
   pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData,
   parseCases, parseN8nCases, parseN8nCaseRows, combineSignedCases, nextSignedCases,
-  parseLeadsDaily, parseKmLeadsSheet, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily,
+  parseLeadsDaily, parseKmLeadsSheet, peopleFromKmSheet, isJunkKmLead, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily,
   CUTOFF, SIGNED_CUTOFF, N8N_DOC_ID, N8N_GID, N8N_TAB, ALL_CASES_GID, WORKBOOK_ID,
 };

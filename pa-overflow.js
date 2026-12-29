@@ -75,7 +75,7 @@ function fetchTabValues() {
     : getJson(`https://sheets.googleapis.com/v4/spreadsheets/${OVERFLOW_DOC_ID}?fields=${encodeURIComponent('sheets.properties')}`).then((meta) => {
       const found = (meta.sheets || []).find((s) => String(((s || {}).properties || {}).sheetId) === OVERFLOW_GID);
       const title = (found && found.properties && found.properties.title) || OVERFLOW_TAB;
-      const range = `'${String(title).replace(/'/g, "''")}'!A:U`;
+      const range = `'${String(title).replace(/'/g, "''")}'!A:AI`;
       cachedTabRanges.set(key, range);
       return range;
     });
@@ -126,12 +126,15 @@ function parseOverflowRows(rows) {
   const iEmail = col('Email');
   const iCampaign = col('Original Campaign');
   const iUtm = col('UTM Campaign');
+  const iLater = col('Later Accepted by Original Buyer');
   const leads = [];
   const seen = new Set();
   for (const row of (rows || []).slice(headerAt + 1)) {
     const campaign = String((row && row[iCampaign]) || '').trim();
     const utm = String((row && row[iUtm]) || '').trim();
     if (!isPaOverflow(campaign, utm)) continue;
+    // Rejected by Walker, then accepted back into KM Law (PA): already a KM lead.
+    if (iLater >= 0 && /^yes$/i.test(String((row && row[iLater]) || '').trim())) continue;
     const date = toISODate(String((row && row[iDate]) || '').trim());
     if (!date) continue;
     const id = String((row && row[iId]) || '').trim()

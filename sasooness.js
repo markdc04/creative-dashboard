@@ -111,9 +111,27 @@ function isSigned(l) {
 }
 function normEmail(v) { return String(v || '').trim().toLowerCase(); }
 function normName(v) { return String(v || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+function isWaLead(l) {
+  return !!(l && (l.channel === 'Lead Prosper WA' || l.channel === 'OG WA' || l.tracker === 'Lead Tracker WA'));
+}
 // Invoice 3 starts on this day. The same-name merge applies only when both rows
 // are on or after it, so earlier invoices keep the previous phone-contradiction rule.
 const AZ_RULES_FROM = '2026-12-15';
+// From AZ_RULES_FROM, the same phone or email is a duplicate only inside this window.
+// A later AZ lead after more than 30 days counts again. The same submission on two
+// source sheets is still one lead, because those dates fall inside the window.
+const AZ_REPEAT_DAYS = 30;
+function daysApart(a, b) {
+  if (!a || !b) return null;
+  const ms = Date.parse(a + 'T00:00:00Z') - Date.parse(b + 'T00:00:00Z');
+  if (!isFinite(ms)) return null;
+  return Math.abs(Math.round(ms / 86400000));
+}
+function azRepeatIsNew(laterDate, earlierDate) {
+  if (!laterDate || laterDate < AZ_RULES_FROM || !earlierDate) return false;
+  const gap = daysApart(laterDate, earlierDate);
+  return gap != null && gap > AZ_REPEAT_DAYS;
+}
 
 // "test" or "tst" as a word or the start of a word, in the name, email, or notes.
 // "loudr" counts when it sits next to one of those, which is how the internal
@@ -317,18 +335,27 @@ function azIntakeRow(row) {
 // including OG and Lead Prosper AZ rows dated on or after the cutoff. Lead Tracker AZ is
 // merged later and is not touched here, so a tracker-only row (Faith Matus Batopis,
 // 2026-12-14) stays. A new-tab row whose email or phone is already loaded is the same
-// person and is not added again.
+// person and is not added again, unless the new row is on or after Dec 15 and the
+// earlier row is more than 30 days before it.
 function applyAzLeadSource(intakeSets, azRows) {
   const fresh = (azRows || []).map((r) => ({ ...r, _date: toISODate(r['Date'] || r.Date) })).filter((r) => r._date && r._date >= AZ_CUTOFF);
   if (!fresh.length) return { applied: false, added: 0, skipped: 0 };
-  const seenEmail = new Set();
-  const seenPhone = new Set();
+  const seenEmail = new Map();
+  const seenPhone = new Map();
+  const remember = (map, key, date) => {
+    if (!key) return;
+    const prev = map.get(key);
+    if (!prev || (date && date > prev)) map.set(key, date || '');
+  };
+  const blocked = (map, key, date) => {
+    if (!key || !map.has(key)) return false;
+    return !azRepeatIsNew(date, map.get(key));
+  };
   for (const set of intakeSets || []) {
     for (const row of set.rows || []) {
-      const email = normEmail(row['Email'] || row.Email);
-      const phone = phone10(row['Phone'] || row.Phone);
-      if (email) seenEmail.add(email);
-      if (phone) seenPhone.add(phone);
+      const date = toISODate(row['Date'] || row.Date);
+      remember(seenEmail, normEmail(row['Email'] || row.Email), date);
+      remember(seenPhone, phone10(row['Phone'] || row.Phone), date);
     }
   }
   const byChannel = new Map((intakeSets || []).map((s) => [s.channel, s]));
@@ -338,12 +365,12 @@ function applyAzLeadSource(intakeSets, azRows) {
   for (const row of fresh) {
     const email = normEmail(row['Email'] || row.Email);
     const phone = phone10(row['Phone'] || row.Phone);
-    if ((email && seenEmail.has(email)) || (phone && seenPhone.has(phone))) { skipped++; continue; }
+    if (blocked(seenEmail, email, row._date) || blocked(seenPhone, phone, row._date)) { skipped++; continue; }
     const set = byChannel.get(azChannelOf(row));
     if (!set) { skipped++; continue; }
     set.rows.push(azIntakeRow(row));
-    if (email) seenEmail.add(email);
-    if (phone) seenPhone.add(phone);
+    remember(seenEmail, email, row._date);
+    remember(seenPhone, phone, row._date);
     added++;
   }
   return { applied: true, added, skipped };
@@ -417,26 +444,56 @@ function mergeLeads(intakeSets, rowsB) {
   // Lead Tracker's record always beats an intake-tab one, so its Status is the one shown.
   const rank = (l) => (isSigned(l) ? 2 : l.source === 'crm' ? 1 : 0);
 
+  function indexLead(map, key, lead) {
+    if (!key) return;
+    const list = map.get(key) || [];
+    if (!list.includes(lead)) list.push(lead);
+    map.set(key, list);
+  }
+  function forgetLead(map, lead) {
+    for (const [key, list] of map) {
+      const next = list.filter((item) => item !== lead);
+      if (next.length) map.set(key, next);
+      else map.delete(key);
+    }
+  }
+  function repeatBlocksMerge(lead, existing) {
+    if (!existing || isWaLead(lead) || isWaLead(existing)) return false;
+    const later = lead.createdDate > existing.createdDate ? lead.createdDate : existing.createdDate;
+    const earlier = lead.createdDate > existing.createdDate ? existing.createdDate : lead.createdDate;
+    return azRepeatIsNew(later, earlier);
+  }
+  function emailFits(lead, candidate, phone) {
+    if (!candidate) return false;
+    const sameName = !!(normName(lead.name) && normName(candidate.name) === normName(lead.name)
+      && lead.createdDate >= AZ_RULES_FROM && candidate.createdDate >= AZ_RULES_FROM);
+    const contradicted = phone && phone10(candidate.phone) && phone10(candidate.phone) !== phone && !sameName;
+    return !contradicted && !repeatBlocksMerge(lead, candidate);
+  }
   function place(lead) {
     const phone = phone10(lead.phone);
-    const emailMatch = lead.email ? byEmail.get(lead.email) : null;
+    const emailCandidates = lead.email ? (byEmail.get(lead.email) || []) : [];
     // A matching email doesn't make these the same person when both sides also carry a real,
     // different phone number and the names differ — that's a reused email, not a duplicate.
     // Two different signed clients were entered with the same email and different phones, so
     // a name mismatch still distrusts the email. The same normalized name and email is one
     // person even when the tracker and the intake tab stored different phone numbers.
-    const sameName = !!(emailMatch && normName(lead.name) && normName(emailMatch.name) === normName(lead.name)
-      && lead.createdDate >= AZ_RULES_FROM && emailMatch.createdDate >= AZ_RULES_FROM);
-    const emailContradicted = emailMatch && phone && phone10(emailMatch.phone) && phone10(emailMatch.phone) !== phone && !sameName;
-    const existing = emailContradicted ? ((phone && byPhone.get(phone)) || null) : (emailMatch || (phone && byPhone.get(phone)) || null);
+    const emailMatch = emailCandidates.find((candidate) => emailFits(lead, candidate, phone)) || null;
+    const emailContradicted = !emailMatch && emailCandidates.some((candidate) => {
+      const sameName = !!(normName(lead.name) && normName(candidate.name) === normName(lead.name)
+        && lead.createdDate >= AZ_RULES_FROM && candidate.createdDate >= AZ_RULES_FROM);
+      return phone && phone10(candidate.phone) && phone10(candidate.phone) !== phone && !sameName;
+    });
+    const phoneMatch = phone ? (byPhone.get(phone) || []).find((candidate) => !repeatBlocksMerge(lead, candidate)) || null : null;
+    const existing = emailMatch || phoneMatch;
     if (!existing) {
       lead.emails = lead.email ? [lead.email] : [];
       people.push(lead);
-      // Don't register a contradicted email in the map — leave it pointing at the person it
+      // Don't register a contradicted email — leave it pointing at the person it
       // actually (probably) belongs to, so a third row sharing this same bad email doesn't merge
       // with this one instead.
-      if (lead.email && !emailContradicted) byEmail.set(lead.email, lead);
-      if (phone) byPhone.set(phone, lead);
+      if (lead.email && !emailContradicted) indexLead(byEmail, lead.email, lead);
+      if (phone) indexLead(byPhone, phone, lead);
       return lead;
     }
     // Same person: keep the richer record, but never lose the channel, IDs, emails or phone.
@@ -464,9 +521,15 @@ function mergeLeads(intakeSets, rowsB) {
     if (!keep.tabDate) keep.tabDate = other.tabDate;
     if (!keep.tracker) keep.tracker = other.tracker;
     if (!keep.signedUpDate) keep.signedUpDate = other.signedUpDate;
-    for (const e of keep.emails) byEmail.set(e, keep);
-    const kp = phone10(keep.phone); if (kp) byPhone.set(kp, keep);
-    if (phone) byPhone.set(phone, keep);
+    forgetLead(byEmail, existing);
+    forgetLead(byPhone, existing);
+    if (keep !== existing) {
+      forgetLead(byEmail, keep);
+      forgetLead(byPhone, keep);
+    }
+    for (const e of keep.emails) indexLead(byEmail, e, keep);
+    const kp = phone10(keep.phone); if (kp) indexLead(byPhone, kp, keep);
+    if (phone) indexLead(byPhone, phone, keep);
     return keep;
   }
 
@@ -1235,4 +1298,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID, AZ_RULES_FROM };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID, AZ_RULES_FROM, AZ_REPEAT_DAYS };

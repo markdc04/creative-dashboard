@@ -206,6 +206,31 @@ assert.strictEqual(programOfLead({
   origin: { contactSource: 'Sasoones - ARA (Google) - WA' },
   campaign: 'W2 WA - Sasooness - 11 07 26',
 }), 'agency', 'a WA tag before Dec 15 stays on the earlier invoice');
+// From Dec 15, a repeat counts again only when the earlier lead is more than 30 days back.
+const returning = sets([
+  az('2026-11-09', 'Return Lead', 'return.lead@example.com', '(480) 555-0130', ORIGINAL),
+], []);
+applyAzLeadSource(returning, [az('2026-12-18', 'Return Lead', 'return.lead@example.com', '(480) 555-0130', ORIGINAL)]);
+const returningMerged = mergeLeads(returning, [{
+  'Full Name': 'Return Lead', Email: 'return.lead@example.com', 'Mobile Phone': '(480) 555-0130',
+  'Created Date': '2026-12-18', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ',
+}]);
+assert.strictEqual(returningMerged.length, 2, 'a repeat after more than 30 days counts as a new lead');
+assert.ok(returningMerged.some((l) => l.createdDate === '2026-11-09'));
+assert.ok(returningMerged.some((l) => l.createdDate === '2026-12-18' && programOfLead(l) === 'agency'));
+
+const withinWindow = sets([
+  az('2026-12-18', 'Soon Lead', 'soon.lead@example.com', '(480) 555-0131', ORIGINAL),
+], []);
+applyAzLeadSource(withinWindow, [az('2026-12-19', 'Soon Lead', 'soon.lead@example.com', '(480) 555-0131', ORIGINAL)]);
+assert.strictEqual(mergeLeads(withinWindow, []).length, 1, 'a repeat within 30 days stays one lead');
+
+const earlierRepeat = sets([
+  az('2026-10-01', 'Old Lead', 'old.lead@example.com', '(480) 555-0132', ORIGINAL),
+], []);
+applyAzLeadSource(earlierRepeat, [az('2026-12-14', 'Old Lead', 'old.lead@example.com', '(480) 555-0132', ORIGINAL)]);
+assert.strictEqual(earlierRepeat[0].rows.length, 1, 'before Dec 15, a later repeat is still dropped');
+
 assert.strictEqual(programOfLead({ channel: 'OG WA', campaign: 'W2 WA - Sasooness - 11 07 26' }), 'ppl');
 assert.strictEqual(programOfLead({ channel: 'Lead Prosper WA' }), 'ppl');
 

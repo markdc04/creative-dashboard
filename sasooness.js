@@ -110,6 +110,7 @@ function isSigned(l) {
   return l.source === 'crm' && statusIs(l.status, 'Signed Up');
 }
 function normEmail(v) { return String(v || '').trim().toLowerCase(); }
+function normName(v) { return String(v || '').trim().toLowerCase().replace(/\s+/g, ' '); }
 
 // "test" or "tst" as a word or the start of a word, in the name, email, or notes.
 // "loudr" counts when it sits next to one of those, which is how the internal
@@ -417,11 +418,12 @@ function mergeLeads(intakeSets, rowsB) {
     const phone = phone10(lead.phone);
     const emailMatch = lead.email ? byEmail.get(lead.email) : null;
     // A matching email doesn't make these the same person when both sides also carry a real,
-    // different phone number — that's bad data (a wrong/reused email), not a real duplicate.
-    // Confirmed: Zantrez Phillips and Jocelyn Nicole Green, two different signed Sasooness
-    // clients, were entered with the exact same email in Lead Tracker; their phones differ, so
-    // this distrusts the email match instead of silently merging two real signed cases into one.
-    const emailContradicted = emailMatch && phone && phone10(emailMatch.phone) && phone10(emailMatch.phone) !== phone;
+    // different phone number and the names differ — that's a reused email, not a duplicate.
+    // Two different signed clients were entered with the same email and different phones, so
+    // a name mismatch still distrusts the email. The same normalized name and email is one
+    // person even when the tracker and the intake tab stored different phone numbers.
+    const sameName = !!(emailMatch && normName(lead.name) && normName(emailMatch.name) === normName(lead.name));
+    const emailContradicted = emailMatch && phone && phone10(emailMatch.phone) && phone10(emailMatch.phone) !== phone && !sameName;
     const existing = emailContradicted ? ((phone && byPhone.get(phone)) || null) : (emailMatch || (phone && byPhone.get(phone)) || null);
     if (!existing) {
       lead.emails = lead.email ? [lead.email] : [];

@@ -186,8 +186,9 @@ function dailyFromPeople(people) {
 // One lead per person (earliest date), matching on email OR phone since the same person is often
 // entered twice under different emails. A row with neither is matched on name. Reduced to per-day
 // counts so no contact details reach the browser. Only dates before CUTOFF are kept from this
-// series; on/after CUTOFF, the KM Law (PA) tab supplies the people, deduped the same way and
-// not counted again when they already appear before the cutoff.
+// series; on/after CUTOFF, the KM Law (PA) tab supplies the people, deduped the same way.
+// A person who already appears before the cutoff and returns on the new tab is counted
+// again on the later date.
 function peopleFromAllLeads(csv) {
   const people = [];
   const byEmail = new Map();
@@ -433,8 +434,9 @@ function parseKmLeadsSheet(values) {
   return dailyFromPeople(peopleFromKmSheet(values));
 }
 
-// Old deduped people strictly before CUTOFF, new-tab people on and after it. Someone already
-// counted before the cutoff is not counted again.
+// Old deduped people strictly before CUTOFF, new-tab people on and after it. A match against
+// a pre-cutoff person is a returning lead and counts again on the new-tab date. Matches among
+// new-tab rows still collapse to one person, keeping the earliest on/after-cutoff date.
 function combinePeople(oldPeople, newPeople) {
   const people = [];
   const byEmail = new Map();
@@ -456,12 +458,13 @@ function combinePeople(oldPeople, newPeople) {
   for (const p of newPeople || []) {
     if (!p.date || p.date < CUTOFF) continue;
     const existing = (p.email && byEmail.get(p.email)) || (p.phone && byPhone.get(p.phone)) || ((!p.email && !p.phone && p.name) ? byName.get(p.name) : null) || null;
-    if (!existing) {
+    if (!existing || existing.date < CUTOFF) {
       const person = { date: p.date, email: p.email || '', phone: p.phone || '', name: p.name || '' };
       people.push(person);
       remember(person, person);
+      remember(person, p);
     } else {
-      if (existing.date >= CUTOFF && p.date < existing.date) existing.date = p.date;
+      if (p.date < existing.date) existing.date = p.date;
       remember(existing, p);
     }
   }
@@ -552,6 +555,6 @@ function getData() {
 module.exports = {
   pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData,
   parseCases, parseN8nCases, parseN8nCaseRows, combineSignedCases, nextSignedCases,
-  parseLeadsDaily, parseKmLeadsSheet, peopleFromKmSheet, isJunkKmLead, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily,
+  parseLeadsDaily, parseKmLeadsSheet, peopleFromKmSheet, isJunkKmLead, combinePeople, combineLeadsDaily, nextLeadsDaily, splitGoogleDaily,
   CUTOFF, SIGNED_CUTOFF, N8N_DOC_ID, N8N_GID, N8N_TAB, ALL_CASES_GID, WORKBOOK_ID,
 };

@@ -54,13 +54,35 @@ const SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('he
 
 function normalizeUsername(u) { return String(u || '').toLowerCase().replace(/\s+/g, ''); }
 
-function verifyLogin(username, password) {
+function loginRecord(username) {
   const user = USERS[normalizeUsername(username)];
   // Hash even for unknown users so response time doesn't reveal which usernames exist.
   const [salt, hash] = (user ? user.hash : '00$' + '0'.repeat(64)).split('$');
-  const attempt = crypto.scryptSync(String(password || ''), salt, 32);
+  return { user, salt, hash };
+}
+
+function loginResult(user, username, attempt, hash) {
   const ok = crypto.timingSafeEqual(attempt, Buffer.from(hash, 'hex'));
   return user && ok ? { name: user.name, role: user.role || 'admin', scope: user.scope || null, username: normalizeUsername(username), extra: extraPages(user) } : null;
+}
+
+function verifyLogin(username, password) {
+  const { user, salt, hash } = loginRecord(username);
+  const attempt = crypto.scryptSync(String(password || ''), salt, 32);
+  return loginResult(user, username, attempt, hash);
+}
+
+// Async so a login POST does not stall the event loop behind sheet parsing
+// on the 0.5 vCPU instance. Same hash check as verifyLogin.
+function verifyLoginAsync(username, password) {
+  const { user, salt, hash } = loginRecord(username);
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(String(password || ''), salt, 32, (err, attempt) => {
+      if (err) return reject(err);
+      try { resolve(loginResult(user, username, attempt, hash)); }
+      catch (e) { reject(e); }
+    });
+  });
 }
 
 // Pages granted on top of a scope. The user record wins over a session minted before the
@@ -118,4 +140,4 @@ function clearFailures(ip) { failures.delete(ip); }
 const OVERVIEW_USERS = (process.env.OVERVIEW_USERS || 'jaypro,jaypro@loudrmedia.com,mark,mark@loudrmedia.com').split(',').map(normalizeUsername).filter(Boolean);
 function canSeeOverview(session) { return !!(session && session.username && OVERVIEW_USERS.includes(session.username)); }
 
-module.exports = { canSeeOverview, extraPages, verifyLogin, makeSession, readSession, isLocked, noteFailure, clearFailures, SESSION_MS };
+module.exports = { canSeeOverview, extraPages, verifyLogin, verifyLoginAsync, makeSession, readSession, isLocked, noteFailure, clearFailures, SESSION_MS };

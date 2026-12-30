@@ -44,7 +44,7 @@ function schedulePoll(fn, intervalMs, startDelayMs) {
   let stopped = false;
   function tick() {
     background(() => fn()).catch((err) => {
-      console.error('scheduled poll failed:', err && err.message ? err.message : err);
+      console.error('scheduled poll failed:', require('./error-text').errorText(err));
     }).finally(() => {
       if (!stopped) timer = setTimeout(tick, intervalMs);
     });

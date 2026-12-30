@@ -234,7 +234,7 @@ async function syncSasoonessSheet(data) {
       syncTrendsTab('Agency Weekly Trends', buildWeeklyTrendsRows(agencyLeads, 'agency', data), [1, 2], [4]),
     ]);
   })().catch((err) => {
-    console.error(`[${new Date().toISOString()}] sasooness sheet sync failed:`, err.message);
+    console.error(`[${new Date().toISOString()}] sasooness sheet sync failed:`, require('./error-text').errorText(err));
   }).finally(() => { inFlight = null; });
   return inFlight;
 }

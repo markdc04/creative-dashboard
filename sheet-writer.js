@@ -67,19 +67,69 @@ function sheetsRequest(method, path, token, body) {
   });
 }
 
-// Replaces a tab's entire contents with `rows` (array of arrays — first row is normally a
-// header). Clears first so a shrinking row/column count never leaves stale cells behind.
+const SHEET_MAX_ROW = 10000;
+const SHEET_MAX_COL = 'ZZ';
+
+function quoteTitle(sheetTitle) {
+  return `'${String(sheetTitle == null ? '' : sheetTitle).replace(/'/g, "''")}'`;
+}
+
+function columnName(index) {
+  let n = index;
+  let name = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    name = String.fromCharCode(65 + rem) + name;
+    n = Math.floor((n - 1) / 26);
+  }
+  return name;
+}
+
+// Write the new grid first, then clear only the surplus rows under it (and surplus columns
+// to the right). Clearing A1:ZZ before the write left IMPORTRANGE reading an empty tab whenever
+// a poll overlapped the gap, or whenever the write never arrived.
+function sheetWriteSteps(sheetTitle, rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return [];
+  const title = quoteTitle(sheetTitle);
+  const width = list.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 1);
+  const steps = [{ op: 'write', range: `${title}!A1` }];
+  if (list.length < SHEET_MAX_ROW) {
+    steps.push({ op: 'clear', range: `${title}!A${list.length + 1}:${SHEET_MAX_COL}${SHEET_MAX_ROW}` });
+  }
+  if (width < 702) {
+    steps.push({ op: 'clear', range: `${title}!${columnName(width + 1)}1:${SHEET_MAX_COL}${list.length}` });
+  }
+  return steps;
+}
+
+function paddedRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const width = list.reduce((max, row) => Math.max(max, Array.isArray(row) ? row.length : 0), 1);
+  return list.map((row) => {
+    const src = Array.isArray(row) ? row.slice() : [];
+    while (src.length < width) src.push('');
+    return src;
+  });
+}
+
 async function writeSheetTab(spreadsheetId, sheetTitle, rows) {
+  const steps = sheetWriteSteps(sheetTitle, rows);
+  if (!steps.length) return;
   const token = await getWriteAccessToken();
-  const range = `'${sheetTitle}'!A1:ZZ10000`;
-  await sheetsRequest('POST', `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}:clear`, token);
-  if (!rows.length) return;
-  await sheetsRequest(
-    'PUT',
-    `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(`'${sheetTitle}'!A1`)}?valueInputOption=USER_ENTERED`,
-    token,
-    { values: rows }
-  );
+  const values = paddedRows(rows);
+  for (const step of steps) {
+    if (step.op === 'write') {
+      await sheetsRequest(
+        'PUT',
+        `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(step.range)}?valueInputOption=USER_ENTERED`,
+        token,
+        { values }
+      );
+    } else {
+      await sheetsRequest('POST', `/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(step.range)}:clear`, token);
+    }
+  }
 }
 
 // A raw batchUpdate call (requests array per the Sheets API's Request schema) for anything
@@ -170,4 +220,4 @@ async function getSpreadsheet(spreadsheetId, fields) {
   return sheetsRequest('GET', `/v4/spreadsheets/${spreadsheetId}?fields=${encodeURIComponent(fields)}`, token);
 }
 
-module.exports = { writeSheetTab, batchUpdate, upsertLineChart, setBasicFilter, boldRows, getSpreadsheet };
+module.exports = { writeSheetTab, sheetWriteSteps, batchUpdate, upsertLineChart, setBasicFilter, boldRows, getSpreadsheet };

@@ -37,6 +37,19 @@ const WA_CUTOFF = '2026-12-02';
 const AZ_LEADS_GID = '2114654340';
 const AZ_LEADS_TAB = 'Sasoones (AZ)';
 const AZ_CUTOFF = '2026-12-11';
+// Walker Agency WA vs our own W2 WA campaign. Sasoones (WA) and the WA intake rows carry
+// the id on UTM Campaign. These names are what the Live Export writes when the spend cache
+// has not resolved the id yet (Walker Agency's state tab stopped updating on Nov 12).
+const WALKER_WA_CAMPAIGN_ID = math.WALKER_WA_CAMPAIGN_ID;
+const WALKER_WA_CAMPAIGN_NAME = math.WALKER_WA_CAMPAIGN_NAME;
+const W2_WA_CAMPAIGN_ID = '24446501257';
+const W2_WA_CAMPAIGN_NAME = 'W2 WA - Sasooness - 11 07 26';
+const WA_CAMPAIGN_NAMES = {
+  [WALKER_WA_CAMPAIGN_ID]: WALKER_WA_CAMPAIGN_NAME,
+  [W2_WA_CAMPAIGN_ID]: W2_WA_CAMPAIGN_NAME,
+};
+// One slow Google Sheet must not hold the rest of the poll open for the full retry budget.
+const SOURCE_TIMEOUT_MS = 45000;
 // Same workbook. These tabs hold WAGENCY leads that were routed to Walker instead of
 // Sasooness (disqualified or otherwise not posted on Sasoones (WA)). They count as
 // generated, not as sent.
@@ -92,10 +105,13 @@ const CAMPAIGN_PATTERN = /sas+oo?n/i;
 const SOURCE_CODES = { LS004: 'OG' };
 
 let cache = {
-  leads: [], googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
+  leads: [], leadsPartial: false, googleDaily: [], metaDaily: [], googleCampaignDaily: [], metaCampaignDaily: [],
   weekly: [], trackerRows: [],
   campaignTags: { byEmail: new Map(), byPhone: new Map() }, schedule: [], droppedEmails: new Set(), walkerLog: [], agencySpend: [], adNames: new Map(), campaignNames: new Map(), adCampaign: new Map(), metaAdCampaigns: new Map(), wagencyDaily: [], trackerWarnings: [], trackerStatus: [], updatedAt: null, lastError: null,
 };
+// Per-source last-known-good rows. A timeout or an empty glitch keeps the previous rows
+// instead of dropping that source out of the merge.
+const sourceCache = new Map();
 
 // Signed is Status alone (column I on the Lead Tracker CRM sheet) — SubStatus (column J) holds
 // unrelated things like call-attempt counts and rejection reasons, never a real signed marker,
@@ -225,14 +241,42 @@ async function fetchWalkerTabRows(gid, fallbackTab) {
 function fetchWaLeadRows() { return fetchWalkerTabRows(WA_LEADS_GID, WA_LEADS_TAB); }
 function fetchAzLeadRows() { return fetchWalkerTabRows(AZ_LEADS_GID, AZ_LEADS_TAB); }
 let lastAzLeadRows = null;
-// Contact Source on this tab is "Sasoones - ARA (Google) - WA", our own Google campaign,
-// which is the OG WA channel. A Lead Prosper source would stay Lead Prosper WA.
-// WAGENCY rows stay on that same channel so the invoice lead count does not move;
-// the campaign id and contact source ride along so they are not counted as W2.
+let lastWaLeadRows = null;
+let lastWalkerRollupCsv = null;
+// Contact Source "Sasoones - ARA (Google) - WA" is our own W2 campaign, so the row stays
+// OG WA. "Lead Prosper" stays Lead Prosper WA. Agency 11 / WAGENCY (24028653524) also stays
+// OG WA: that channel is not the $425 Lead Prosper invoice. Walker vs W2 is decided later
+// from the row's own contact source and UTM campaign (buildWaOrigin / waExportLabel), not
+// by renaming the channel program.js counts.
 function waChannelOf(row) {
-  return /lead prosper/i.test(row['Contact Source'] || '') ? 'Lead Prosper WA' : 'OG WA';
+  return /lead prosper/i.test(row['Contact Source'] || row.contactSource || '') ? 'Lead Prosper WA' : 'OG WA';
 }
 function isWagencyRow(row) { return math.isWagencySource(row); }
+function blankTo(row, key, value) {
+  if (!value || !row) return;
+  if (!String(row[key] || '').trim()) row[key] = value;
+}
+// A person already on a WA intake row is not added again. Copy a blank campaign onto that
+// kept row so a later Sasoones (WA) submission still resolves Walker vs W2.
+function enrichKeptWaRow(intakeSets, email, phone, source) {
+  const sourceText = source['Contact Source'] || source.contactSource || '';
+  const utm = source['UTM Campaign'] || source.utmCampaign || '';
+  const term = source['UTM Term'] || source.utmTerm || '';
+  for (const set of intakeSets) {
+    if (set.channel !== 'Lead Prosper WA' && set.channel !== 'OG WA') continue;
+    for (const row of set.rows) {
+      const rowEmail = normEmail(row.Email || row['Email']);
+      const rowPhone = phone10(row.Phone || row['Phone']);
+      const emailHit = email && rowEmail && rowEmail === email;
+      const phoneHit = phone && rowPhone && rowPhone === phone;
+      if (!emailHit && !phoneHit) continue;
+      blankTo(row, 'Contact Source', sourceText);
+      blankTo(row, 'UTM Campaign', utm);
+      blankTo(row, 'UTM Term', term);
+      return;
+    }
+  }
+}
 // From WA_CUTOFF, the Sasoones (WA) tab replaces the two WA intake tabs. Earlier intake rows
 // stay. A new-tab row whose email or phone is already on one of those earlier rows is the
 // same person (Lisa Moss) and is not added again.
@@ -262,7 +306,10 @@ function applyWaLeadSource(intakeSets, waRows) {
   for (const row of fresh) {
     const email = normEmail(row['Email'] || row.Email);
     const phone = phone10(row['Phone'] || row.Phone);
-    if ((email && seenEmail.has(email)) || (phone && seenPhone.has(phone))) continue;
+    if ((email && seenEmail.has(email)) || (phone && seenPhone.has(phone))) {
+      enrichKeptWaRow(intakeSets, email, phone, row);
+      continue;
+    }
     const channel = waChannelOf(row);
     const set = byChannel.get(channel);
     if (!set) continue;
@@ -276,6 +323,7 @@ function applyWaLeadSource(intakeSets, waRows) {
       'Opportunity ID (Lead Docket)': '',
       'Contact Source': row['Contact Source'] || '',
       'UTM Campaign': row['UTM Campaign'] || '',
+      'UTM Term': row['UTM Term'] || '',
     });
     if (email) seenEmail.add(email);
     if (phone) seenPhone.add(phone);
@@ -455,6 +503,7 @@ function mergeLeads(intakeSets, rowsB) {
     // so a WAGENCY lead is not later counted as W2.
     if (!keep.contactSource) keep.contactSource = other.contactSource;
     if (!keep.utmCampaign) keep.utmCampaign = other.utmCampaign;
+    if (!keep.utmTerm) keep.utmTerm = other.utmTerm;
     if (!keep.tabDate) keep.tabDate = other.tabDate;
     if (!keep.tracker) keep.tracker = other.tracker;
     if (!keep.signedUpDate) keep.signedUpDate = other.signedUpDate;
@@ -518,6 +567,7 @@ function mergeLeads(intakeSets, rowsB) {
         source: 'intake',
         contactSource: r['Contact Source'] || '',
         utmCampaign: String(r['UTM Campaign'] || '').trim(),
+        utmTerm: String(r['UTM Term'] || '').trim(),
         tabDate: toISODate(r['Date']),
       });
     }
@@ -801,6 +851,16 @@ function parseWeekly(csv) {
 
 // UTM tags are a campaign ID for Google, and either the campaign name or ID for Meta. Resolve
 // to the campaign's name; anything else non-empty keeps its own label, empty is unattributed.
+// The two WA campaign ids stay named even when this poll's spend cache has not seen them.
+function campaignNameFor(id, resolve) {
+  const utm = String(id || '').trim();
+  if (!utm) return '';
+  if (typeof resolve === 'function') {
+    const resolved = resolve(utm);
+    if (resolved && resolved !== utm) return resolved;
+  }
+  return WA_CAMPAIGN_NAMES[utm] || '';
+}
 function campaignResolver() {
   const names = new Map(); // lower-cased name -> name
   const ids = new Map(); // id -> name
@@ -808,7 +868,59 @@ function campaignResolver() {
     names.set(r.campaign.toLowerCase(), r.campaign);
     if (r.campaignId) ids.set(r.campaignId, r.campaign);
   }
-  return (utm) => (!utm ? '' : names.get(utm.toLowerCase()) || ids.get(utm) || utm);
+  for (const [id, name] of Object.entries(WA_CAMPAIGN_NAMES)) {
+    if (!ids.has(id)) ids.set(id, name);
+    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+  }
+  return (utm) => (!utm ? '' : names.get(String(utm).toLowerCase()) || ids.get(utm) || utm);
+}
+function blankWaOrigin() {
+  return { contactSource: '', campaignId: '', campaignName: '', adId: '', adName: '' };
+}
+// WA leads keep the channel program.js already counts. The origin is what the Live Export
+// and the downstream tracker read. ALL LEADS often has no tag for a lead after Nov 12, and
+// Walker's Sasoones WA log stopped that day, so the lead's own contact source and UTM win
+// when those lookups are blank. W2 keeps a blank campaignId so it still prices as our own
+// campaign; Walker Agency WA keeps 24028653524 so it is not billed as W2.
+function buildWaOrigin(existing, lead, resolve, adNames) {
+  const out = Object.assign(blankWaOrigin(), existing || {});
+  const row = lead || {};
+  const utm = String(row.utmCampaign || '').trim();
+  const source = row.contactSource || '';
+  const walker = math.isWagencySource(row) || utm === WALKER_WA_CAMPAIGN_ID || out.campaignId === WALKER_WA_CAMPAIGN_ID;
+  if (!out.contactSource && source) out.contactSource = source;
+  if (!out.campaignId && walker && (utm === WALKER_WA_CAMPAIGN_ID || math.isWagencySource(row))) {
+    out.campaignId = utm || WALKER_WA_CAMPAIGN_ID;
+  }
+  if (out.campaignId === W2_WA_CAMPAIGN_ID) out.campaignId = '';
+  const named = campaignNameFor(out.campaignId || utm, resolve);
+  if (!out.campaignName || out.campaignName === utm || out.campaignName === out.campaignId || /^\d{6,}$/.test(out.campaignName)) {
+    if (named) out.campaignName = named;
+  }
+  const term = String(row.utmTerm || '').trim();
+  if (!out.adId && /^\d{6,}$/.test(term)) {
+    out.adId = term;
+    if (!out.adName && adNames && typeof adNames.get === 'function') out.adName = adNames.get(term) || '';
+  } else if (!out.adName && term && !/^\d{6,}$/.test(term)) {
+    out.adName = term;
+  }
+  return out;
+}
+// Channel text the Live Export writes. Internal channel stays OG WA / Lead Prosper WA.
+function waExportLabel(lead) {
+  const l = lead || {};
+  const o = l.origin || {};
+  const utm = String(l.utmCampaign || o.campaignId || '').trim();
+  const source = o.contactSource || l.contactSource || '';
+  const name = o.campaignName || l.campaign || '';
+  const walker = math.isWagencySource({ contactSource: source, utmCampaign: utm, campaignId: o.campaignId })
+    || utm === WALKER_WA_CAMPAIGN_ID
+    || o.campaignId === WALKER_WA_CAMPAIGN_ID
+    || name === WALKER_WA_CAMPAIGN_NAME;
+  if (walker) return 'Walker Agency WA';
+  const ownGoogle = /ara\s*\(google\)/i.test(source) && /\bwa\b/i.test(source);
+  if (utm === W2_WA_CAMPAIGN_ID || name === W2_WA_CAMPAIGN_NAME || ownGoogle) return 'W2 WA';
+  return l.channel || '';
 }
 
 // Tab names change rarely. The public /htmlview page was fetched on every poll and was one of
@@ -1015,16 +1127,110 @@ function recordTrackerAbort(err) {
   cache.trackerWarnings = warnings;
   cache.trackerStatus = status;
 }
+function withTimeout(promise, ms, label) {
+  const work = Promise.resolve(promise);
+  work.catch(() => {});
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error((label || 'source') + ' timed out');
+      err.code = 'ETIMEDOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+// A fulfilled empty sheet is the same failure as a timeout when we already have rows:
+// publishing it would wipe that source. With no prior rows, the source is missing and the
+// lead list is partial, so the Live Export must not replace a populated tab.
+function retainSourceRows(previous, outcome) {
+  const prev = previous && previous.length ? previous : null;
+  const rows = outcome && Array.isArray(outcome.rows) ? outcome.rows : [];
+  if (outcome && outcome.ok && rows.length) return { rows, retained: false, missing: false };
+  if (prev) return { rows: prev, retained: true, missing: false };
+  return { rows: [], retained: false, missing: true };
+}
+async function settleSources(items) {
+  const settled = await Promise.allSettled(items.map((item) =>
+    withTimeout(Promise.resolve().then(() => item.fetch()), item.timeout || SOURCE_TIMEOUT_MS, item.key || item.channel || 'source')
+  ));
+  let partial = false;
+  const sets = items.map((item, i) => {
+    const res = settled[i];
+    let outcome = { ok: false, rows: [] };
+    if (res.status === 'fulfilled') {
+      try {
+        const parsed = item.parse ? item.parse(res.value) : { ok: true, rows: Array.isArray(res.value) ? res.value : [] };
+        if (parsed && Array.isArray(parsed.rows)) outcome = { ok: parsed.ok !== false, rows: parsed.rows };
+      } catch (err) {
+        outcome = { ok: false, rows: [] };
+      }
+    }
+    const kept = retainSourceRows(sourceCache.get(item.key), outcome);
+    if (kept.rows.length) sourceCache.set(item.key, kept.rows);
+    if (kept.missing) partial = true;
+    if (kept.retained || kept.missing) {
+      const reason = res.status === 'rejected' ? ((res.reason && res.reason.message) || res.reason) : 'empty or unusable';
+      console.warn(`[${new Date().toISOString()}] ${item.key} ${kept.retained ? 'kept last known-good (' + kept.rows.length + ' rows)' : 'has no last known-good'} (${reason})`);
+    }
+    return { key: item.key, channel: item.channel, rows: kept.rows, retained: kept.retained, missing: kept.missing };
+  });
+  return { sets, partial };
+}
+function fetchIntakeSets() {
+  return settleSources(INTAKE_TABS.map((t) => ({
+    key: 'intake:' + t.channel,
+    channel: t.channel,
+    fetch: () => fetchText(csvUrl(t.gid, INTAKE_DOC_ID)),
+    parse: (text) => {
+      if (!text || String(text).trimStart().startsWith('<')) return { ok: false, rows: [] };
+      return { ok: true, rows: parseCSV(text) };
+    },
+  })));
+}
+const walkerStateCsvCache = new Map();
+async function fetchWalkerStateCsvs() {
+  const settled = await Promise.allSettled(WALKER_STATE_TABS.map((tab) =>
+    withTimeout(
+      fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(tab)),
+      SOURCE_TIMEOUT_MS,
+      tab
+    )
+  ));
+  return WALKER_STATE_TABS.map((tab, i) => {
+    const res = settled[i];
+    const text = res.status === 'fulfilled' ? res.value : '';
+    const usable = !!(text && !String(text).trimStart().startsWith('<') && parseWalkerLog(text).length);
+    if (usable) {
+      walkerStateCsvCache.set(tab, text);
+      return text;
+    }
+    if (walkerStateCsvCache.has(tab)) {
+      const reason = res.status === 'rejected' ? ((res.reason && res.reason.message) || res.reason) : 'empty or unusable';
+      console.warn(`[${new Date().toISOString()}] ${tab} failed (${reason}) — keeping last known-good`);
+      return walkerStateCsvCache.get(tab);
+    }
+    const reason = res.status === 'rejected' ? ((res.reason && res.reason.message) || res.reason) : 'empty or unusable';
+    console.warn(`[${new Date().toISOString()}] ${tab} failed (${reason}) — no last known-good`);
+    return '';
+  });
+}
+function shouldReplaceLeads(state) {
+  if (!state.intakeOk || !state.rowsOk) return false;
+  if (state.trackerIncomplete && state.haveLeads) return false;
+  if (state.intakePartial && state.haveLeads) return false;
+  return true;
+}
 async function pollAll() {
   const settled = await Promise.allSettled([
-    Promise.all(INTAKE_TABS.map((t) => fetchText(csvUrl(t.gid, INTAKE_DOC_ID)))),
+    fetchIntakeSets(),
     fetchLeadTrackers(),
     fetchText(csvUrl(WEEKLY_GID, LEADS_B_DOC_ID)),
     fetchText(csvUrl(ALL_LEADS_GID, WORKBOOK_ID)),
     fetchText(csvUrl(SASOONESS_TAB_GID, WORKBOOK_ID)),
     fetchText(csvUrl(ALL_CASES_GID, WORKBOOK_ID)),
-    fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(WALKER_LOG_TAB)),
-    Promise.all(WALKER_STATE_TABS.map((tab) => fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(tab)))),
+    withTimeout(fetchText('https://docs.google.com/spreadsheets/d/' + WALKER_DOC_ID + '/gviz/tq?tqx=out:csv&sheet=' + encodeURIComponent(WALKER_LOG_TAB)), SOURCE_TIMEOUT_MS, WALKER_LOG_TAB),
+    fetchWalkerStateCsvs(),
     metaDailyFor(CAMPAIGN_PATTERN),
     metaCampaignDailyFor(CAMPAIGN_PATTERN),
     metaAdCampaignsFor(CAMPAIGN_PATTERN),
@@ -1035,18 +1241,38 @@ async function pollAll() {
   const [intakeRes, trackerRes, weeklyRes, allLeadsRes, tabRes, casesRes, walkerRes, walkerStateRes, metaDailyRes, metaCampaignRes, metaAdRes] = settled;
   try {
     let intakeSets = null;
-    if (intakeRes.status === 'fulfilled') {
-      intakeSets = INTAKE_TABS.map((t, i) => ({ channel: t.channel, rows: parseCSV(intakeRes.value[i]) }));
-      try {
-        const [waRows, extraRows] = await Promise.all([fetchWaLeadRows(), fetchWagencyExtraRows()]);
+    let intakePartial = false;
+    if (intakeRes.status === 'fulfilled' && intakeRes.value) {
+      intakeSets = intakeRes.value.sets.map((s) => ({ channel: s.channel, rows: (s.rows || []).slice() }));
+      intakePartial = !!intakeRes.value.partial;
+      const waFetch = await Promise.allSettled([
+        withTimeout(fetchWaLeadRows(), SOURCE_TIMEOUT_MS, WA_LEADS_TAB),
+        withTimeout(fetchWagencyExtraRows(), SOURCE_TIMEOUT_MS, 'WAGENCY extra'),
+      ]);
+      let waRows = null;
+      const waReason = waFetch[0].status === 'rejected' ? ((waFetch[0].reason && waFetch[0].reason.message) || waFetch[0].reason) : 'empty';
+      if (waFetch[0].status === 'fulfilled' && waFetch[0].value && waFetch[0].value.length) {
+        lastWaLeadRows = waFetch[0].value;
+        waRows = lastWaLeadRows;
+      } else if (lastWaLeadRows && lastWaLeadRows.length) {
+        waRows = lastWaLeadRows;
+        console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${waReason}) — keeping the last Sasoones (WA) rows`);
+      } else {
+        intakePartial = true;
+        waRows = [];
+        console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${waReason}) — lead list is partial until that tab reads`);
+      }
+      if (waFetch[1].status !== 'fulfilled') {
+        console.warn(`[${new Date().toISOString()}] WAGENCY extra tabs failed (${(waFetch[1].reason && waFetch[1].reason.message) || waFetch[1].reason}) — generated count omits them`);
+      }
+      const extraRows = waFetch[1].status === 'fulfilled' ? waFetch[1].value : [];
+      if (waRows && waRows.length) {
         cache.wagencyDaily = wagencyDayCounts(waRows, extraRows, intakeSets);
         const applied = applyWaLeadSource(intakeSets, waRows);
         if (!applied.applied) console.warn(`[${new Date().toISOString()}] Sasoones (WA) has no rows on/after ${WA_CUTOFF} — keeping the intake tabs for those days`);
-      } catch (err) {
-        console.warn(`[${new Date().toISOString()}] Sasoones (WA) read failed (${err.message}) — keeping the intake tabs`);
       }
       try {
-        const azRows = await fetchAzLeadRows();
+        const azRows = await withTimeout(fetchAzLeadRows(), SOURCE_TIMEOUT_MS, AZ_LEADS_TAB);
         lastAzLeadRows = azRows;
         const appliedAz = applyAzLeadSource(intakeSets, azRows);
         if (!appliedAz.applied) console.warn(`[${new Date().toISOString()}] Sasoones (AZ) has no rows on/after ${AZ_CUTOFF} — keeping the intake tabs for those days`);
@@ -1068,12 +1294,19 @@ async function pollAll() {
       const rowsOk = rowsB.length >= 10;
       // A finished tracker read still refreshes the client sheet when intake failed.
       // A tracker with no last-good rows does not replace a lead list we already have.
+      // A partial intake (one source timed out and has no last-known-good) must not replace
+      // a lead list we already published. The Live Export skips a partial snapshot.
       if (!trackers.incomplete && rowsOk) cache.trackerRows = rowsB;
-      if (!intakeOk || !rowsOk || (trackers.incomplete && cache.leads.length)) {
-        console.error(`[${new Date().toISOString()}] Sasooness lead trackers look broken (OG=${intakeSets ? intakeSets[0].rows.length : 'n/a'}, CRM=${rowsB.length} rows)${trackers.warnings.length ? ': ' + trackers.warnings.join('; ') : ''} — keeping last known-good leads`);
+      const replace = shouldReplaceLeads({
+        intakeOk, rowsOk, intakePartial, trackerIncomplete: trackers.incomplete, haveLeads: cache.leads.length > 0,
+      });
+      if (!replace) {
+        if (!cache.leads.length) cache.leadsPartial = true;
+        console.error(`[${new Date().toISOString()}] Sasooness lead trackers look broken (OG=${intakeSets ? intakeSets[0].rows.length : 'n/a'}, CRM=${rowsB.length} rows${intakePartial ? ', partial sources' : ''})${trackers.warnings.length ? ': ' + trackers.warnings.join('; ') : ''} — keeping last known-good leads`);
       } else {
         cache.leads = mergeLeads(intakeSets, rowsB);
         cache.trackerRows = rowsB;
+        cache.leadsPartial = !!intakePartial;
       }
     } else {
       recordTrackerAbort(trackerRes.reason);
@@ -1105,9 +1338,13 @@ async function pollAll() {
     // (marked `backup`, so it also loses any tie). Without this, Joseph Humiston's 11/6 lead showed
     // NR3RonHook from the WA tab while Walker logged that submission under GirlHurtHook, and the
     // duplicate rows were counted twice in the campaign's daily lead total.
-    if (walkerRes.status === 'fulfilled' && walkerStateRes.status === 'fulfilled') {
-      const walkerCsv = walkerRes.value;
-      const walkerStateCsvs = walkerStateRes.value;
+    if (walkerRes.status === 'fulfilled' && walkerRes.value && !String(walkerRes.value).trimStart().startsWith('<')) {
+      lastWalkerRollupCsv = walkerRes.value;
+    }
+    const stateCsvs = walkerStateRes.status === 'fulfilled' ? walkerStateRes.value : null;
+    if (lastWalkerRollupCsv && stateCsvs) {
+      const walkerCsv = lastWalkerRollupCsv;
+      const walkerStateCsvs = stateCsvs;
       const walkerLogRollup = parseWalkerLog(walkerCsv);
       const walkerLogStates = walkerStateCsvs.flatMap((csv) => parseWalkerLog(csv));
       const rollupDays = new Set();
@@ -1189,6 +1426,17 @@ function getData() {
         campaign = best.campaign;
       }
     }
+    let origin = partner
+      ? walkerOrigin({ emails, email: l.email, phone: l.phone, createdDate: l.createdDate }, wByEmail, wByPhone)
+      : ogOrigin(tags, campaign);
+    // Arizona stays on the tag / Walker-log path above. Washington fills a blank campaign
+    // from the lead's own contact source and UTM, which ALL LEADS and the stopped
+    // Sasoones WA log no longer supply after Nov 12.
+    if (l.channel === 'OG WA' || l.channel === 'Lead Prosper WA') {
+      origin = buildWaOrigin(origin, l, resolve, cache.adNames);
+      const ownId = String(l.utmCampaign || '').trim();
+      if (!campaign || campaign === ownId || /^\d{6,}$/.test(campaign)) campaign = (origin && origin.campaignName) || campaign;
+    }
     return {
       ...l, status: dropped ? 'Dropped' : l.status, campaign,
       // programOfSigned() in the dashboard reads these. They ride along on `l` from the CRM row;
@@ -1196,7 +1444,7 @@ function getData() {
       marketingSource: l.marketingSource || '',
       state: l.state || '',
       caseLocation: l.caseLocation || '',
-      origin: partner ? walkerOrigin({ emails, email: l.email, phone: l.phone, createdDate: l.createdDate }, wByEmail, wByPhone) : ogOrigin(tags, campaign),
+      origin,
     };
   });
 
@@ -1213,12 +1461,12 @@ function getData() {
     leadsByDay.set(key, cur);
   }
   const walker = {
-    campaigns: [...usedCampaigns].map((id) => ({ campaignId: id, name: cache.campaignNames.get(id) || id })),
+    campaigns: [...usedCampaigns].map((id) => ({ campaignId: id, name: cache.campaignNames.get(id) || campaignNameFor(id, resolve) || id })),
     spendDaily: cache.agencySpend.filter((r) => usedCampaigns.has(r.campaignId)),
     leadsDaily: [...leadsByDay.values()],
   };
   return {
-    leads, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
+    leads, partial: !!cache.leadsPartial, googleDaily: cache.googleDaily, metaDaily: cache.metaDaily,
     campaignSpend, walker, wagencyDaily: cache.wagencyDaily || [], settings: { schedule: cache.schedule, warnings: cache.trackerWarnings || [], trackerStatus: cache.trackerStatus || [] }, updatedAt: cache.updatedAt, lastError: cache.lastError,
   };
 }
@@ -1229,4 +1477,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, buildWaOrigin, waExportLabel, retainSourceRows, settleSources, shouldReplaceLeads, withTimeout, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID, WALKER_WA_CAMPAIGN_ID, WALKER_WA_CAMPAIGN_NAME, W2_WA_CAMPAIGN_ID, W2_WA_CAMPAIGN_NAME };

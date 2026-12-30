@@ -13,6 +13,7 @@ assert.strictEqual(km.N8N_GID, '1887124974');
 assert.strictEqual(km.N8N_TAB, 'KM LAW Automated Signed Cases  n8n');
 assert.ok(km.N8N_TAB.includes('Cases  n8n'), 'tab title keeps two spaces before n8n');
 assert.strictEqual(km.SIGNED_CUTOFF, '2026-12-01');
+assert.strictEqual(km.RETURNING_FROM, '2026-12-01');
 assert.strictEqual(km.ALL_CASES_GID, '722868032');
 assert.ok(fs.readFileSync('km.js', 'utf8').includes('OAUTH_REFRESH_TOKEN'));
 assert.ok(fs.readFileSync('km.js', 'utf8').includes('fetchCsvOrValues'));
@@ -162,5 +163,33 @@ assert.ok(!real.some((l) => /jade test|joyboy/i.test(l.name)));
 assert.ok(fs.readFileSync('server.js', 'utf8').includes('paOverflow.pollAll()'));
 assert.ok(fs.readFileSync('km-public/index.html', 'utf8').includes('n8n tab'));
 assert.ok(!fs.readFileSync('km.js', 'utf8').includes('Loudr Intakes'));
+
+// Returning lead: the same email on ALL LEADS before the cutoff and again on KM Law (PA)
+// after it counts on the later date. A second new-tab row for that return stays one lead.
+// Junk with a blank campaign is still dropped before the combine.
+const oldHeader = 'Date,Sub account,Name,Email,Phone,Contact Source (survey),UTM Campaign,UTM Content,UTM Medium,UTM Term,GHL Contact ID';
+const oldRows = [oldHeader];
+for (let i = 1; i <= 30; i++) {
+  const day = String(i).padStart(2, '0');
+  oldRows.push(`2026-09-${day},KM Law,Pre Cutoff ${i},pre${i}@example.com,415555${String(1000 + i).slice(-4)},,,,${i}`);
+}
+oldRows.push('2026-08-12,KM Law,Return Lead,return.lead@example.com,4155550199,,,,return-1');
+oldRows.push('2026-08-13,KM Law,Earlier Return,earlier.return@example.com,4155550188,,,,return-0');
+const returnTab = [
+  ['Date', 'Name', 'Email', 'Phone', 'Contact Source', 'UTM Campaign', '', '', '', '', '', '', '', '', '', '', '', '', 'Lead Status'],
+  ['2026-11-18 9:00:00', 'Earlier Return', 'earlier.return@example.com', '(415) 555-0188', 'ARA - (Google)', '23755558220', '', '', '', '', '', '', '', '', '', '', '', '', 'Qualified'],
+  ['2026-12-27 9:00:00', 'Return Lead', 'return.lead@example.com', '(415) 555-0100', 'ARA - (Google)', '23755558220', '', '', '', '', '', '', '', '', '', '', '', '', 'Qualified'],
+  ['2026-12-28 9:00:00', 'Return Lead', 'return.lead@example.com', '(415) 555-0100', 'ARA - (Google)', '23755558220', '', '', '', '', '', '', '', '', '', '', '', '', 'Qualified'],
+  ['2026-12-28 10:00:00', 'Fresh Lead', 'fresh.lead@example.com', '(415) 555-0101', 'ARA - (Google)', '23755558220', '', '', '', '', '', '', '', '', '', '', '', '', 'Qualified'],
+  ['2026-12-28 11:00:00', 'tgugtuy ghyugyu', 'hgyuguy@yahoo.com', '(262) 626-2626', 'ARA - (Google)', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Disqualified'],
+];
+const returned = km.nextLeadsDaily([], oldRows.join('\n'), returnTab);
+assert.strictEqual(returned.reason, '');
+const returnedDaily = new Map(returned.leadsDaily.map((r) => [r.date, r.leads]));
+assert.strictEqual(returnedDaily.get('2026-08-12'), 1, 'pre-cutoff appearance stays');
+assert.strictEqual(returnedDaily.get('2026-11-18') || 0, 0, 'a return before Dec 1 stays deduped');
+assert.strictEqual(returnedDaily.get('2026-12-27'), 1, 'returning lead counts on the new-tab date');
+assert.strictEqual(returnedDaily.get('2026-12-28'), 1, 'later duplicate of the return is not counted again, and junk stays out');
+assert.ok(!km.peopleFromKmSheet(returnTab).some((p) => /tgugtuy/.test(p.name)));
 
 console.log('km-check ok');

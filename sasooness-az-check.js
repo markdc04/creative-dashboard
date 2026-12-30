@@ -164,6 +164,51 @@ assert.strictEqual(bothFaith[0].source, 'crm');
 assert.strictEqual(bothFaith[0].createdDate, '2026-12-14');
 assert.strictEqual(bothFaith[0].channel, 'OG');
 
+// Same normalized name and email merge even when the tracker and intake phones differ.
+// Two different names that share an email and have different phones stay separate.
+const samePersonIntake = sets([], []);
+applyAzLeadSource(samePersonIntake, [az('2026-12-21', 'Alex Rivera', 'alex.rivera@example.com', '(480) 555-0144', ORIGINAL)]);
+const samePersonTracker = [{
+  'Full Name': 'Alex  Rivera', Email: 'alex.rivera@example.com', 'Mobile Phone': '(480) 555-0191',
+  'Created Date': '2026-12-21', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ',
+}];
+const samePerson = mergeLeads(samePersonIntake, samePersonTracker);
+assert.strictEqual(samePerson.length, 1, 'same name and email merge across different phones');
+assert.strictEqual(samePerson[0].source, 'crm');
+assert.strictEqual(programOfLead(samePerson[0]), 'agency');
+
+const sharedEmail = mergeLeads(sets([], []), [
+  { 'Full Name': 'Jordan Hale', Email: 'shared.inbox@example.com', 'Mobile Phone': '(480) 555-0161', 'Created Date': '2026-12-21', Status: 'Signed Up', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+  { 'Full Name': 'Casey Nguyen', Email: 'shared.inbox@example.com', 'Mobile Phone': '(480) 555-0162', 'Created Date': '2026-12-21', Status: 'Signed Up', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+]);
+assert.strictEqual(sharedEmail.length, 2, 'different people sharing an email stay separate');
+
+const earlierSamePerson = mergeLeads(sets([], []), [
+  { 'Full Name': 'Alex Rivera', Email: 'alex.rivera@example.com', 'Mobile Phone': '(480) 555-0191', 'Created Date': '2026-12-10', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+]);
+const earlierIntake = sets([az('2026-12-10', 'Alex Rivera', 'alex.rivera@example.com', '(480) 555-0144', ORIGINAL)], []);
+assert.strictEqual(mergeLeads(earlierIntake, [
+  { 'Full Name': 'Alex Rivera', Email: 'alex.rivera@example.com', 'Mobile Phone': '(480) 555-0191', 'Created Date': '2026-12-10', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+]).length, 2, 'before Dec 15, different phones still keep the old contradiction rule');
+assert.strictEqual(earlierSamePerson.length, 1);
+
+assert.strictEqual(programOfLead({ channel: 'OG', contactSource: 'Sasoones - ARA (Google) - AZ', createdDate: '2026-12-21' }), 'agency');
+assert.strictEqual(programOfLead({ channel: 'OG', campaign: 'W2 AZ - Sasooness', createdDate: '2026-12-21' }), 'agency');
+assert.strictEqual(programOfLead({
+  channel: 'OG',
+  createdDate: '2026-12-24',
+  origin: { contactSource: 'Sasoones - ARA (Google) - WA' },
+  campaign: 'W2 WA - Sasooness - 11 07 26',
+}), 'wa-tagged');
+assert.strictEqual(programOfLead({
+  channel: 'OG',
+  createdDate: '2026-12-01',
+  origin: { contactSource: 'Sasoones - ARA (Google) - WA' },
+  campaign: 'W2 WA - Sasooness - 11 07 26',
+}), 'agency', 'a WA tag before Dec 15 stays on the earlier invoice');
+assert.strictEqual(programOfLead({ channel: 'OG WA', campaign: 'W2 WA - Sasooness - 11 07 26' }), 'ppl');
+assert.strictEqual(programOfLead({ channel: 'Lead Prosper WA' }), 'ppl');
+
 const untouched = sets([{ Date: '2026-12-14', Name: 'Stays', Email: 'stays@example.com', Phone: '(480) 555-0177', 'Lead Status': 'New' }], []);
 const none = applyAzLeadSource(untouched, [{ Date: '2026-12-01', Name: 'Before', Email: 'before@example.com', Phone: '(480) 555-0178', 'Contact Source': ORIGINAL }]);
 assert.strictEqual(none.applied, false);

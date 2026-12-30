@@ -39,6 +39,18 @@
     if (isNonWaState(l.caseLocation)) return false;
     return isWaPlace(l.state) || isWaPlace(l.caseLocation);
   }
+  // Campaign or contact source that names Washington. "AZ" sources do not match.
+  // A WA intake channel is checked first, so this only keeps a clearly WA-tagged
+  // row out of the Arizona lead count. WA intake counting is unchanged.
+  function isClearlyWaTagged(l) {
+    const lead = l || {};
+    const origin = lead.origin || {};
+    const bits = [
+      lead.contactSource, lead.campaign, lead.campaignName, lead.utmCampaign,
+      origin.contactSource, origin.campaignName,
+    ];
+    return bits.some((v) => /\bWA\b/i.test(String(v || '')));
+  }
   function programOfLead(l) {
     const lead = l || {};
     if (isWaChannel(lead)) return 'ppl';
@@ -47,6 +59,8 @@
     // or not the case location says WA. A person who already arrived on an AZ
     // intake tab has that channel and stays an Agency lead.
     if (place(lead.marketingSource) === 'LS045' && !lead.channel) return 'wa-crm';
+    // Invoice 3 and later only. Earlier Arizona invoices keep a WA-tagged row.
+    if (lead.createdDate >= '2026-12-15' && isClearlyWaTagged(lead)) return 'wa-tagged';
     return 'agency';
   }
   function programOfSigned(l) {
@@ -54,5 +68,5 @@
     if (isWaChannel(lead) || isLs045WaCase(lead)) return 'ppl';
     return 'agency';
   }
-  return { programOfLead, programOfSigned };
+  return { programOfLead, programOfSigned, isClearlyWaTagged };
 });

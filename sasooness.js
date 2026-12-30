@@ -111,6 +111,9 @@ function isSigned(l) {
 }
 function normEmail(v) { return String(v || '').trim().toLowerCase(); }
 function normName(v) { return String(v || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+// Invoice 3 starts on this day. The same-name merge applies only when both rows
+// are on or after it, so earlier invoices keep the previous phone-contradiction rule.
+const AZ_RULES_FROM = '2026-12-15';
 
 // "test" or "tst" as a word or the start of a word, in the name, email, or notes.
 // "loudr" counts when it sits next to one of those, which is how the internal
@@ -422,7 +425,8 @@ function mergeLeads(intakeSets, rowsB) {
     // Two different signed clients were entered with the same email and different phones, so
     // a name mismatch still distrusts the email. The same normalized name and email is one
     // person even when the tracker and the intake tab stored different phone numbers.
-    const sameName = !!(emailMatch && normName(lead.name) && normName(emailMatch.name) === normName(lead.name));
+    const sameName = !!(emailMatch && normName(lead.name) && normName(emailMatch.name) === normName(lead.name)
+      && lead.createdDate >= AZ_RULES_FROM && emailMatch.createdDate >= AZ_RULES_FROM);
     const emailContradicted = emailMatch && phone && phone10(emailMatch.phone) && phone10(emailMatch.phone) !== phone && !sameName;
     const existing = emailContradicted ? ((phone && byPhone.get(phone)) || null) : (emailMatch || (phone && byPhone.get(phone)) || null);
     if (!existing) {
@@ -1231,4 +1235,4 @@ function getClientSheet() {
   return { weeks: cache.weekly, trackerRows: cache.trackerRows, updatedAt: cache.updatedAt };
 }
 
-module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID };
+module.exports = { pollAll: require('./poll-schedule').singleFlight(pollAll), updateGoogleSpend, getData, getClientSheet, parseSchedule, applyWaLeadSource, applyAzLeadSource, mergeLeads, wagencyDayCounts, sheetValuesToRows, applyTrackerResult, WA_CUTOFF, WA_LEADS_TAB, AZ_CUTOFF, AZ_LEADS_TAB, AZ_LEADS_GID, AZ_RULES_FROM };

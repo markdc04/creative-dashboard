@@ -59,7 +59,8 @@
     // or not the case location says WA. A person who already arrived on an AZ
     // intake tab has that channel and stays an Agency lead.
     if (place(lead.marketingSource) === 'LS045' && !lead.channel) return 'wa-crm';
-    if (isClearlyWaTagged(lead)) return 'wa-tagged';
+    // Invoice 3 and later only. Earlier Arizona invoices keep a WA-tagged row.
+    if (lead.createdDate >= '2026-12-15' && isClearlyWaTagged(lead)) return 'wa-tagged';
     return 'agency';
   }
   function programOfSigned(l) {

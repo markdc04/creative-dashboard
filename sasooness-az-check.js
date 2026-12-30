@@ -183,13 +183,29 @@ const sharedEmail = mergeLeads(sets([], []), [
 ]);
 assert.strictEqual(sharedEmail.length, 2, 'different people sharing an email stay separate');
 
-assert.strictEqual(programOfLead({ channel: 'OG', contactSource: 'Sasoones - ARA (Google) - AZ' }), 'agency');
-assert.strictEqual(programOfLead({ channel: 'OG', campaign: 'W2 AZ - Sasooness' }), 'agency');
+const earlierSamePerson = mergeLeads(sets([], []), [
+  { 'Full Name': 'Alex Rivera', Email: 'alex.rivera@example.com', 'Mobile Phone': '(480) 555-0191', 'Created Date': '2026-12-10', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+]);
+const earlierIntake = sets([az('2026-12-10', 'Alex Rivera', 'alex.rivera@example.com', '(480) 555-0144', ORIGINAL)], []);
+assert.strictEqual(mergeLeads(earlierIntake, [
+  { 'Full Name': 'Alex Rivera', Email: 'alex.rivera@example.com', 'Mobile Phone': '(480) 555-0191', 'Created Date': '2026-12-10', Status: 'New', 'Marketing Source': 'LS004', _tracker: 'Lead Tracker AZ' },
+]).length, 2, 'before Dec 15, different phones still keep the old contradiction rule');
+assert.strictEqual(earlierSamePerson.length, 1);
+
+assert.strictEqual(programOfLead({ channel: 'OG', contactSource: 'Sasoones - ARA (Google) - AZ', createdDate: '2026-12-21' }), 'agency');
+assert.strictEqual(programOfLead({ channel: 'OG', campaign: 'W2 AZ - Sasooness', createdDate: '2026-12-21' }), 'agency');
 assert.strictEqual(programOfLead({
   channel: 'OG',
+  createdDate: '2026-12-24',
   origin: { contactSource: 'Sasoones - ARA (Google) - WA' },
   campaign: 'W2 WA - Sasooness - 11 07 26',
 }), 'wa-tagged');
+assert.strictEqual(programOfLead({
+  channel: 'OG',
+  createdDate: '2026-12-01',
+  origin: { contactSource: 'Sasoones - ARA (Google) - WA' },
+  campaign: 'W2 WA - Sasooness - 11 07 26',
+}), 'agency', 'a WA tag before Dec 15 stays on the earlier invoice');
 assert.strictEqual(programOfLead({ channel: 'OG WA', campaign: 'W2 WA - Sasooness - 11 07 26' }), 'ppl');
 assert.strictEqual(programOfLead({ channel: 'Lead Prosper WA' }), 'ppl');
 

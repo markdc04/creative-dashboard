@@ -6,8 +6,8 @@
   const COLOR_LEADS = '#3987e5';
   const COLOR_SIGNED = '#199e70';
   const CAMPAIGN_COLORS = ['#3987e5', '#d95926', '#199e70', '#c98500', '#d55181'];
-  // Invoices follow the Lead Pack Tracker: Pack 01 is the 1st Invoice ($500 per
-  // lead). The 2nd Invoice and every later one have no lead cap and a goal of 7
+  // Invoices follow the Lead Pack Tracker: Pack 01 is the 1st Invoice, a fixed
+  // $25,000. The 2nd Invoice and every later one have no lead cap and a goal of 7
   // signed cases. Membership is the lead's invoice, not a start–end date.
 
   const NO_CAMPAIGN = 'Not traced to a campaign';
@@ -238,15 +238,15 @@
     const signedValue = contract.signedGoal ? (contract.cycleSigned + ' / ' + contract.signedGoal) : String(contract.cycleSigned);
     const signedSub = contract.signedGoal
       ? (still + ' · ' + contract.cycleLeads.toLocaleString('en-US') + ' leads' + (contract.invoiceLabel ? ' · no lead cap · ' + contract.invoiceLabel : ' since ' + contract.cycleStart))
-      : (still + (contract.pricePerLead ? ' · $' + contract.pricePerLead + ' per lead' : ''));
+      : (still + ' · fixed $25,000');
     const hasFilter = state.filters.status || state.filters.campaign;
     const leadSub = hasFilter ? 'click to clear filters'
-      : (packView ? (contract.invoiceLabel + ' · $' + contract.pricePerLead + ' per lead')
+      : (packView ? (contract.invoiceLabel + ' · fixed $25,000')
         : (inv ? 'no lead cap' : ((rejected ? rejected.toLocaleString('en-US') + ' rejected · ' : '') + (contract.invoiceLabel ? 'no lead cap' : 'no 50-lead cap'))));
     const budgetSub = packView ? (contract.invoiceLabel + ' is closed')
       : (contract.budgetLeft == null ? 'No order booked · no lead cap · price per lead blank'
         : ('$' + contract.orderAmount.toLocaleString('en-US') + ' order · ' + contract.remainingCases + ' of ' + contract.signedGoal + ' signed cases left'));
-    const cpcSub = packView ? 'price per lead'
+    const cpcSub = packView ? 'fixed invoice amount'
       : (clientCpc ? ('what Ruy pays per case · $' + contract.orderAmount.toLocaleString('en-US') + ' order ÷ signed cases') : 'no order on this invoice');
     const tileRows = [
       [

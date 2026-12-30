@@ -98,7 +98,7 @@ function ruyRow(start, end) {
     costPerCase: signed.length ? spend / signed.length : null,
     orderOutsideRange: !!(figures.orderOutsideRange && revenue == null && !spendMissing),
     source: (tagged
-      ? 'Ruy pack tracker · 1st Invoice is Pack 01 · 2nd Invoice counts signed cases toward 7, no lead cap · ad spend on Date received · $25,000 order'
+      ? 'Ruy pack tracker · 1st Invoice is a fixed $25,000 · 2nd Invoice counts signed cases toward 7, no lead cap · ad spend on Date received · $25,000 order'
       : 'Ruy pack tracker · every Pack tab · ad spend on each lead’s Date received · cycle from Dec 8, 2026 has no lead cap · signed cases toward 7 · $25,000 order')
       + (spendMissing ? ' · shared-campaign spend has not loaded' : ''),
     error: spendMissing ? 'Ruy ad spend (shared Texas campaigns) has not loaded' : null,

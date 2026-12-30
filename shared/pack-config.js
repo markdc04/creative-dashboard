@@ -2,7 +2,7 @@
 // here. They are computed from each dashboard's own leads.
 //
 // Ruy's invoices follow the Ruy Mireles Lead Pack Tracker, not a date cutoff.
-// Pack 01 is the 1st Invoice (closed, $500 per lead, cap 50). Pack 02 is the
+// Pack 01 is the 1st Invoice (closed, fixed $25,000). Pack 02 is the
 // 2nd Invoice: no lead cap, 7 signed cases, and the $25,000 order (the card
 // charge was $25,750; revenue and budget use $25,000). client_details leaves
 // pack_leads, price_per_lead, cap, and cap_period blank.
@@ -37,6 +37,38 @@
   }
   function normEmail(v) {
     return String(v || '').trim().toLowerCase();
+  }
+  function ruyLeadKey(l) {
+    return [l && l.leadId, l && (l.createdDate || l.date), l && l.email, l && l.phone, l && l.name].map((v) => String(v || '')).join('|');
+  }
+  function ruyLeadOrder(a, b) {
+    return String((a && (a.createdDate || a.date)) || '').localeCompare(String((b && (b.createdDate || b.date)) || ''))
+      || String((a && a.leadId) || '').localeCompare(String((b && b.leadId) || ''))
+      || String((a && a.email) || '').localeCompare(String((b && b.email) || ''))
+      || String((a && a.name) || '').localeCompare(String((b && b.name) || ''));
+  }
+  // Split a fixed invoice amount across its leads in cents so any subset of
+  // those leads adds back to the same total. The extra cent goes to the
+  // earliest leads in date, lead-id, email, name order.
+  function allocateFixedAmount(leads, amount) {
+    const shares = new Map();
+    const sorted = (leads || []).slice().sort(ruyLeadOrder);
+    const n = sorted.length;
+    if (!n || !(amount > 0)) return shares;
+    const cents = Math.round(amount * 100);
+    const base = Math.floor(cents / n);
+    let rem = cents - base * n;
+    for (const lead of sorted) {
+      const extra = rem > 0 ? 1 : 0;
+      if (rem > 0) rem--;
+      shares.set(ruyLeadKey(lead), (base + extra) / 100);
+    }
+    return shares;
+  }
+  function sumShares(leads, shares) {
+    let cents = 0;
+    for (const lead of leads || []) cents += Math.round((shares.get(ruyLeadKey(lead)) || 0) * 100);
+    return cents / 100;
   }
   function phone10(v) {
     const d = String(v || '').replace(/\D/g, '');
@@ -120,6 +152,8 @@
   return {
     ruy: {
       orderAmount: 25000,
+      // Closed 1st Invoice. Revenue is this fixed amount, not a per-lead price.
+      invoice1Amount: 25000,
       cardAmount: 25750,
       paidDate: '2026-12-08',
       cycleStart: '2026-12-08',
@@ -485,7 +519,7 @@
             label: ruyInvoiceLabel(l.invoice),
             kind: l.invoice === 1 ? 'pack' : 'signed-cases',
             signedGoal: l.invoice === 1 ? null : cfg.signedGoal,
-            pricePerLead: l.invoice === 1 ? price : null,
+            pricePerLead: null,
             leads: 0, signed: 0, start: '', end: '',
           };
           groups.set(l.invoice, row);
@@ -513,8 +547,7 @@
     // members contribute revenue, and it never pulls the other pack's leads in.
     ruyTaggedFigures: function (all, range) {
       const cfg = this.ruy;
-      const price = cfg.priorPacks[0] ? cfg.priorPacks[0].price : 0;
-      const cap = cfg.priorPacks.reduce((a, p) => a + p.size, 0);
+      const invoice1Amount = finite(cfg.invoice1Amount) != null ? cfg.invoice1Amount : 0;
       const goal = cfg.signedGoal;
       const view = invoiceFromRange(range);
       const signedOf = (rows) => rows.filter((l) => l.status === 'Signed').length;
@@ -531,8 +564,9 @@
       const cycleInRange = view ? cycleRows : dateFiltered(cycleRows);
       const priorRows = view >= 2 ? [] : packLeads;
       const priorInWindow = view ? priorRows : packLeads.filter((l) => inWindow(dateOf(l), range));
-      const priorBilled = Math.min(priorInWindow.length, cap);
-      const priorRevenue = priorBilled * price;
+      const priorBilled = priorInWindow.length;
+      const priorShares = allocateFixedAmount(packLeads, invoice1Amount);
+      const priorRevenue = packLeads.length ? sumShares(priorInWindow, priorShares) : 0;
       const orderLeads = orderInvoice ? all.filter((l) => l.invoice === orderInvoice) : [];
       const includesOrderLeads = view ? view === orderInvoice : dateFiltered(orderLeads).length > 0;
       const paidInRange = view ? view === orderInvoice : inWindow(cfg.paidDate, range);
@@ -551,7 +585,7 @@
       const invoiceLabel = shownInvoice ? ruyInvoiceLabel(shownInvoice) : '';
       const showOrderAmount = (view ? view === orderInvoice : activeNumber === orderInvoice) ? cfg.orderAmount : null;
       const parts = [];
-      if (priorBilled) parts.push((view === 1 ? '1st Invoice · ' : '1st Invoice ') + '$' + price + ' × ' + priorBilled);
+      if (priorBilled) parts.push((view === 1 ? '1st Invoice · ' : '1st Invoice ') + '$' + invoice1Amount.toLocaleString('en-US') + ' fixed · ' + priorBilled + ' of ' + packLeads.length + ' leads');
       if (orderIncluded) parts.push('$' + cfg.orderAmount.toLocaleString('en-US') + ' order · ' + goal + ' signed-case goal');
       const revenueNote = laterInvoice
         ? invoiceLabel + ' has no order yet. No per-lead price and no lead cap.'
@@ -578,7 +612,7 @@
         revenue,
         budgetLeft,
         revenueNote,
-        pricePerLead: view === 1 ? price : null,
+        pricePerLead: null,
         kind: view === 1 ? 'pack' : 'signed-cases',
         invoice: shownInvoice,
         invoiceLabel,
@@ -588,24 +622,14 @@
       const cfg = this.ruy;
       const all = (allLeads || []).filter((l) => l && l.createdDate);
       if (all.some((l) => l.invoice >= 1)) return this.ruyTaggedFigures(all, range);
-      const prior = all.filter((l) => l.createdDate < cfg.cycleStart).slice().sort((a, b) => (
-        String(a.createdDate).localeCompare(String(b.createdDate))
-        || String(a.email || '').localeCompare(String(b.email || ''))
-        || String(a.name || '').localeCompare(String(b.name || ''))
-        || String(a.phone || '').localeCompare(String(b.phone || ''))
-      ));
-      const slots = [];
-      for (const p of cfg.priorPacks) {
-        for (let i = 0; i < p.size; i++) slots.push(p.price);
-      }
-      let priorRevenue = 0;
-      let priorBilled = 0;
-      prior.forEach((l, i) => {
-        if (i >= slots.length) return;
-        if (!inWindow(l.createdDate, range)) return;
-        priorRevenue += slots[i];
-        priorBilled++;
-      });
+      const prior = all.filter((l) => l.createdDate < cfg.cycleStart).slice().sort(ruyLeadOrder);
+      const cap = cfg.priorPacks.reduce((a, p) => a + p.size, 0);
+      const billedPrior = prior.slice(0, cap);
+      const invoice1Amount = finite(cfg.invoice1Amount) != null ? cfg.invoice1Amount : 0;
+      const priorShares = allocateFixedAmount(billedPrior, invoice1Amount);
+      const priorInWindow = billedPrior.filter((l) => inWindow(l.createdDate, range));
+      const priorBilled = priorInWindow.length;
+      const priorRevenue = billedPrior.length ? sumShares(priorInWindow, priorShares) : 0;
       const cycle = all.filter((l) => l.createdDate >= cfg.cycleStart);
       const cycleInRange = cycle.filter((l) => inWindow(l.createdDate, range));
       const signedOf = (rows) => rows.filter((l) => l.status === 'Signed').length;
@@ -621,7 +645,7 @@
         ? cfg.orderAmount * remainingCases / goal
         : null;
       const parts = [];
-      if (priorBilled) parts.push('Pack 1 $' + (cfg.priorPacks[0] ? cfg.priorPacks[0].price : 0) + ' × ' + priorBilled);
+      if (priorBilled) parts.push('1st Invoice $' + invoice1Amount.toLocaleString('en-US') + ' fixed · ' + priorBilled + ' of ' + billedPrior.length + ' leads');
       if (orderIncluded) parts.push('$' + cfg.orderAmount.toLocaleString('en-US') + ' order · ' + goal + ' signed-case goal');
       const revenueNote = revenue == null
         ? 'No per-lead price. The $' + cfg.orderAmount.toLocaleString('en-US') + ' order was paid ' + cfg.paidDate + '.'
@@ -653,7 +677,7 @@
       const cfg = this.ruy;
       const cap = cfg.priorPacks.reduce((a, p) => a + p.size, 0);
       const history = figures.invoiceLabel
-        ? ('1st Invoice (Pack 01): ' + figures.priorLeads + ' leads at $' + (cfg.priorPacks[0] ? cfg.priorPacks[0].price : 0) + '. '
+        ? ('1st Invoice (Pack 01): ' + figures.priorLeads + ' leads, fixed $' + (cfg.invoice1Amount || 0).toLocaleString('en-US') + '. '
           + figures.invoiceLabel + ': ' + figures.cycleLeads + ' leads, no lead cap.')
         : ((figures.priorLeads >= cap ? 'Pack 1 completed at ' + cap + '. ' : '')
           + 'From ' + cfg.cycleStart + ': ' + figures.cycleLeads + ' leads, no lead cap.');

@@ -127,7 +127,8 @@ const taggedFigures = packConfig.ruyFigures(tagged, { invoice: 2 });
 assert.strictEqual(taggedFigures.cycleSigned, 2, 'Cindy and Billie are both on the 2nd Invoice');
 assert.strictEqual(taggedFigures.signedGoal, 7);
 assert.strictEqual(taggedFigures.pricePerLead, null);
-assert.strictEqual(packConfig.ruyFigures(tagged, { invoice: 1 }).pricePerLead, 500);
+assert.strictEqual(packConfig.ruyFigures(tagged, { invoice: 1 }).pricePerLead, null);
+assert.strictEqual(packConfig.ruyFigures(tagged, { invoice: 1 }).revenue, 25000);
 assert.strictEqual(packConfig.ruyInvoiceGroupSelector(), 'optgroup[data-invoices]');
 
 function member(pack, n, date, opts) {
@@ -247,6 +248,12 @@ assert.strictEqual(liveSummary[2].open, true);
 assert.strictEqual(liveTagged.find((l) => l.leadId === 'P03-002').invoice, 2);
 assert.ok(liveTagged.filter((l) => /^P03-/.test(l.leadId) && l.leadId !== 'P03-002').every((l) => l.invoice === 3));
 const liveFigures = packConfig.ruyFigures(liveTagged, { start: null, end: null });
+assert.strictEqual(liveFigures.revenue, 50000, '1st Invoice fixed $25,000 plus the 2nd Invoice order');
+assert.strictEqual(packConfig.ruyFigures(liveTagged, { invoice: 1 }).revenue, 25000);
+assert.strictEqual(packConfig.ruyFigures(liveTagged, { invoice: 3 }).revenue, null);
+const novShare = packConfig.ruyFigures(liveTagged, { start: '2026-11-01', end: '2026-11-30' }).revenue;
+const decShare = packConfig.ruyFigures(liveTagged, { start: '2026-12-01', end: '2026-12-31' }).revenue;
+assert.strictEqual(Math.round((novShare + decShare) * 100) / 100, 50000, 'month revenues add up to the all-time total');
 assert.strictEqual(liveFigures.invoice, 3);
 assert.strictEqual(liveFigures.invoiceLabel, '3rd Invoice');
 assert.strictEqual(liveFigures.cycleLeads, 9);

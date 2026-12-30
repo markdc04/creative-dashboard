@@ -231,7 +231,7 @@ function ruySheets(data) {
   ];
   const notes = {
     'Ad Spend': "Ruy's share of the shared Texas campaigns on the Date received. A day with no lead received is not charged.",
-    'Revenue': '1st Invoice is Pack 01 at $500 per lead. 2nd Invoice is the $25,000 order, not a per-lead price. A later invoice has no order until one is booked.',
+    'Revenue': '1st Invoice is a fixed $25,000, allocated across its leads so monthly figures add up to that amount. 2nd Invoice is the $25,000 order, not a per-lead price. A later invoice has no order until one is booked.',
     'Profit': 'revenue − ad spend',
     'Client CPC': '$25,000 order ÷ signed cases on the open signed-case invoice',
     'Budget Left': '$25,000 × signed cases still needed ÷ 7 on that invoice. Leads are not capped.',

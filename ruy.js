@@ -20,6 +20,8 @@
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, toISODate, phone10 } = require('./csv-utils');
 const packConfig = require('./shared/pack-config');
+const { fetchWalkerPplLog, ORIGINAL_DOC_ID: WALKER_DOC_ID, ORIGINAL_GID: WALKER_GID } = require('./walker-ppl-log');
+const { errorText } = require('./error-text');
 
 const PACK_DOC_ID = '1v7FaR0Ej-1kS_uuEKKT7UMgKE5mwJDcIuu8Ya9cFy9I';
 // Used when the public workbook page cannot be read. Discovery adds any later Pack tab.
@@ -29,8 +31,7 @@ const KNOWN_PACKS = [
 ];
 const PACK_TAB_TTL_MS = 60 * 60 * 1000;
 
-const WALKER_DOC_ID = '1gjJLZH8O_xZ7AlIX0UXWMazZxF-qsk8aK-yYvwm_hJw';
-const WALKER_GID = '1067474187';
+// Walker PPL log is read through walker-ppl-log.js (QMVA mirror, original as fallback).
 
 // Google Ads export with ad names, keyed by the same Ad ID the Walker log's UTM Term carries.
 const AD_NAMES_DOC_ID = '1u0jJNfvnWZQsBaC6lmn0vhabtNuwI1yS0WchV2WYnAs';
@@ -147,8 +148,9 @@ function parsePackCsv(csv, meta) {
   }).filter((l) => /^P\d+-\d+$/i.test(l.leadId) && l.createdDate && (l.name || l.email || l.phone));
 }
 
-function parseWalkerLog(csv) {
-  return parseCSV(csv)
+function parseWalkerLog(csvOrRows) {
+  const rows = Array.isArray(csvOrRows) ? csvOrRows : parseCSV(csvOrRows);
+  return rows
     .map((r) => ({
       date: toISODate(r['Date']),
       name: normName(r['Name']),
@@ -279,12 +281,12 @@ async function pollAll() {
   try {
     const tabs = await packTabs();
     const known = new Set(KNOWN_PACKS.map((t) => t.gid));
-    const [packResults, walkerCsv, adNamesCsv] = await Promise.all([
+    const [packResults, walkerLogRead, adNamesCsv] = await Promise.all([
       Promise.all(tabs.map(async (tab) => {
         try { return { tab, csv: await fetchText(csvUrl(tab.gid, PACK_DOC_ID)) }; }
         catch (err) { return { tab, err }; }
       })),
-      fetchText(csvUrl(WALKER_GID, WALKER_DOC_ID)),
+      fetchWalkerPplLog(),
       fetchText(csvUrl('0', AD_NAMES_DOC_ID)).catch(() => null),
     ]);
     if (adNamesCsv) {
@@ -305,7 +307,7 @@ async function pollAll() {
     }
     const leads = dedupePackLeads(allRows.filter((l) => !l.test));
     if (!leads.length) { console.warn(`[${new Date().toISOString()}] Ruy pack tracker had no leads — keeping last known-good`); return; }
-    const walkerLog = parseWalkerLog(walkerCsv);
+    const walkerLog = parseWalkerLog(walkerLogRead.rows);
     // A test marked only in Ruy's sheet (Walker's log has no such flag) is dropped from the
     // shared campaign's lead count too, so it doesn't dilute the CPL.
     const testKeys = new Set();
@@ -345,8 +347,8 @@ async function pollAll() {
     cache.updatedAt = Date.now();
     cache.lastError = null;
   } catch (err) {
-    cache.lastError = err.message;
-    console.error('Ruy poll error:', err.message);
+    cache.lastError = errorText(err);
+    console.error('Ruy poll error:', errorText(err));
   }
 }
 

@@ -7,15 +7,16 @@
 const { pickOrigin } = require('./origin-match');
 const { csvUrl, fetchText, parseCSV, parseCSVRows, num, toISODate, phone10 } = require('./csv-utils');
 const { readColumnColors } = require('./xlsx-lite');
+const { fetchWalkerPplLog, ORIGINAL_DOC_ID: WALKER_DOC_ID, ORIGINAL_GID: WALKER_GID } = require('./walker-ppl-log');
+const { errorText } = require('./error-text');
 
 // Bryan's own lead CRM — Date, Name, Email, Phone, Lead Status (freeform notes), Reason for Rejection.
 const CRM_DOC_ID = '1MUmkf6RxSv_9SC_drPRbExezLiePGoORQb2lulJFLaE';
 const CRM_GID = '0';
 
-// Walker's PPL delivery log ("Walker PPL" tab) — every lead Walker's shared Texas PPL campaigns
-// produced, for every buyer, with the campaign/ad that produced it and Walker's own qualified flag.
-const WALKER_DOC_ID = '1gjJLZH8O_xZ7AlIX0UXWMazZxF-qsk8aK-yYvwm_hJw';
-const WALKER_GID = '1067474187';
+// Walker's PPL delivery log. The original workbook is 403 for the dashboard
+// OAuth account, so reads go through the QMVA Analysis IMPORTRANGE mirror
+// (see walker-ppl-log.js). ORIGINAL ids stay exported for the fallback path.
 
 // Google Ads export with ad names, keyed by the same Ad ID the Walker log's UTM Term carries.
 const AD_NAMES_DOC_ID = '1u0jJNfvnWZQsBaC6lmn0vhabtNuwI1yS0WchV2WYnAs';
@@ -133,8 +134,9 @@ function parseLeads(csv, colorByRow) {
 }
 
 // One entry per Walker PPL log row, reduced to what the join and the daily counts need.
-function parseWalkerLog(csv) {
-  return parseCSV(csv)
+function parseWalkerLog(csvOrRows) {
+  const rows = Array.isArray(csvOrRows) ? csvOrRows : parseCSV(csvOrRows);
+  return rows
     .map((r) => ({
       date: toISODate(r['Date']),
       name: normName(r['Name']),
@@ -192,9 +194,9 @@ function matchedCounts(leads) {
 
 async function pollAll() {
   try {
-    const [crmCsv, walkerCsv, colorByRow, adNamesCsv] = await Promise.all([
+    const [crmCsv, walkerLogRead, colorByRow, adNamesCsv] = await Promise.all([
       fetchText(csvUrl(CRM_GID, CRM_DOC_ID)),
-      fetchText(csvUrl(WALKER_GID, WALKER_DOC_ID)),
+      fetchWalkerPplLog(),
       readColumnColors(CRM_DOC_ID, 'E').catch((err) => {
         console.warn(`[${new Date().toISOString()}] Bryan status colors unreadable (${err.message}) — keeping last known-good statuses`);
         return cache.statusColorByRow || new Map();
@@ -209,7 +211,7 @@ async function pollAll() {
     }
     const leads = parseLeads(crmCsv, colorByRow);
     if (leads.length < 20) { console.warn(`[${new Date().toISOString()}] Bryan CRM sheet looks broken (${leads.length} leads) — keeping last known-good`); return; }
-    const walkerLog = parseWalkerLog(walkerCsv);
+    const walkerLog = parseWalkerLog(walkerLogRead.rows);
     if (walkerLog.length < 1000) { console.warn(`[${new Date().toISOString()}] Walker PPL log looks broken (${walkerLog.length} rows) — keeping last known-good`); return; }
 
     const usedCampaignIds = new Set();
@@ -247,8 +249,8 @@ async function pollAll() {
     cache.updatedAt = Date.now();
     cache.lastError = null;
   } catch (err) {
-    cache.lastError = err.message;
-    console.error('Bryan poll error:', err.message);
+    cache.lastError = errorText(err);
+    console.error('Bryan poll error:', errorText(err));
   }
 }
 

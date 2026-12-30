@@ -592,7 +592,7 @@ async function syncOne(c) {
     await writeAll(c.id, sheets);
     if (needFormat) { if (formatted.get(c.key)) await setupFormatting(c.id, sheets); formatted.set(c.key, Date.now()); }
   } catch (err) {
-    console.error(`[${new Date().toISOString()}] ${c.key} sheet sync failed:`, err.message);
+    console.error(`[${new Date().toISOString()}] ${c.key} sheet sync failed:`, require('./error-text').errorText(err));
   } finally { inFlight.set(c.key, false); }
 }
 function syncClientSheets() { return Promise.all(CLIENTS.map(syncOne)); }

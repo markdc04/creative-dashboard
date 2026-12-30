@@ -13,7 +13,13 @@ function fetchBuffer(url, redirectsLeft = 5) {
         resolve(fetchBuffer(res.headers.location, redirectsLeft - 1));
         return;
       }
-      if (res.statusCode !== 200) { res.resume(); reject(new Error('xlsx fetch ' + res.statusCode)); return; }
+      if (res.statusCode !== 200) {
+        res.resume();
+        const err = new Error('xlsx fetch ' + res.statusCode);
+        err.statusCode = res.statusCode;
+        reject(err);
+        return;
+      }
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => resolve(Buffer.concat(chunks)));
@@ -84,12 +90,32 @@ function parseSharedStrings(xml) {
 // the public xlsx export is the fallback.
 async function readColumnColors(docId, column) {
   const sheetsRead = require('./sheets-read');
+  const backoff = require('./permission-backoff');
+  const key = 'xlsx:' + docId;
+  if (backoff.blocked(key)) {
+    const prev = backoff.lastError(key);
+    throw prev || new Error('xlsx permission backoff');
+  }
   if (sheetsRead.oauthConfigured()) {
-    try { return await sheetsRead.readColumnColors(docId, column); }
-    catch (err) {
+    try {
+      const colors = await sheetsRead.readColumnColors(docId, column);
+      backoff.noteSuccess(key);
+      return colors;
+    } catch (err) {
       console.warn(`[${new Date().toISOString()}] Sheets API status colors failed (${err.message}) — trying the public xlsx export`);
     }
   }
+  try {
+    const colors = await readPublicColumnColors(docId, column);
+    backoff.noteSuccess(key);
+    return colors;
+  } catch (err) {
+    backoff.notePermissionFailure(key, err);
+    throw err;
+  }
+}
+
+async function readPublicColumnColors(docId, column) {
   const buf = await fetchBuffer(`https://docs.google.com/spreadsheets/d/${docId}/export?format=xlsx`);
   const files = readZipEntries(buf, ['xl/styles.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet1.xml']);
   const fontColors = parseFontColors(files['xl/styles.xml'] || '');

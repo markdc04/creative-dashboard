@@ -387,7 +387,7 @@ async function pollAll() {
     jfine.updateGoogleSpend(rows);
     henningsen.updateGoogleSpend(rows);
   } catch (err) {
-    console.error('poll error:', err.message);
+    console.error('poll error:', require('./error-text').errorText(err));
   }
 }
 
@@ -477,8 +477,16 @@ function sendLogin(res, { username = '', next = '/dashboard/', error = '' } = {}
 // completely alone — it writes multiple chunks over a connection that never calls res.end, which
 // this wrapper (correctly) only hooks into.
 const COMPRESSIBLE_CONTENT_TYPE = /json|javascript|css|html|svg\+xml|text\/plain/;
+function isSsePath(url) {
+  const path = String(url || '').split('?')[0];
+  return path === '/api/events' || path === '/lb-api/events';
+}
+
 function enableCompression(req, res) {
-  if (req.url && req.url.startsWith('/api/events')) return;
+  // /lb-api/events is rewritten to /api/events only after this wrapper runs.
+  // Skipping compression solely for /api/events left the leaderboard SSE stream
+  // with writeHead delayed until res.end, which never comes, and Render 502s.
+  if (isSsePath(req.url)) return;
   if (!/\bgzip\b/.test(req.headers['accept-encoding'] || '')) return;
   const rawWriteHead = res.writeHead.bind(res);
   const rawEnd = res.end.bind(res);
@@ -528,21 +536,26 @@ const server = http.createServer((req, res) => {
       const next = safeNext(form.get('next'));
       const ip = clientIp(req);
       if (auth.isLocked(ip)) { res.writeHead(302, { Location: '/login?error=locked' }); res.end(); return; }
-      const user = auth.verifyLogin(username, form.get('password'));
-      if (!user) {
-        auth.noteFailure(ip);
-        res.writeHead(302, { Location: '/login?error=1&u=' + encodeURIComponent(username.slice(0, 40)) + '&next=' + encodeURIComponent(next) });
+      auth.verifyLoginAsync(username, form.get('password')).then((user) => {
+        if (!user) {
+          auth.noteFailure(ip);
+          res.writeHead(302, { Location: '/login?error=1&u=' + encodeURIComponent(username.slice(0, 40)) + '&next=' + encodeURIComponent(next) });
+          res.end();
+          return;
+        }
+        auth.clearFailures(ip);
+        // Not logged here — the redirect below lands on an actual page, which the page-load
+        // logger further down records, so a login and a page visit are never counted twice.
+        // A client login ignores whatever `next` said (it may have been aimed at a page they can't
+        // reach) and always lands on their own dashboard; everyone else keeps the page they asked for.
+        const dest = user.role === 'client' ? scopeHome(user.scope) : next;
+        res.writeHead(302, { 'Set-Cookie': sessionCookie(req, auth.makeSession(user), Math.floor(auth.SESSION_MS / 1000)), Location: dest });
         res.end();
-        return;
-      }
-      auth.clearFailures(ip);
-      // Not logged here — the redirect below lands on an actual page, which the page-load
-      // logger further down records, so a login and a page visit are never counted twice.
-      // A client login ignores whatever `next` said (it may have been aimed at a page they can't
-      // reach) and always lands on their own dashboard; everyone else keeps the page they asked for.
-      const dest = user.role === 'client' ? scopeHome(user.scope) : next;
-      res.writeHead(302, { 'Set-Cookie': sessionCookie(req, auth.makeSession(user), Math.floor(auth.SESSION_MS / 1000)), Location: dest });
-      res.end();
+      }).catch((err) => {
+        console.error('login failed:', require('./error-text').errorText(err));
+        res.writeHead(302, { Location: '/login?error=1' });
+        res.end();
+      });
     });
     return;
   }
@@ -735,13 +748,22 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
+      'Cache-Control': 'no-cache, no-transform',
       'Connection': 'keep-alive',
       'Access-Control-Allow-Origin': '*',
+      'X-Accel-Buffering': 'no',
     });
-    res.write('\n');
+    if (typeof res.flushHeaders === 'function') res.flushHeaders();
+    res.write(':\n\n');
     clients.push(res);
-    const drop = () => dropClient(res);
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      try { res.write(':\n\n'); } catch (err) { drop(); }
+    }, 25000);
+    const drop = () => {
+      clearInterval(heartbeat);
+      dropClient(res);
+    };
     req.on('close', drop);
     res.on('close', drop);
     res.on('error', drop);

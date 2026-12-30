@@ -56,6 +56,19 @@ function valuesToCsv(values) {
   return (values || []).map((row) => (row || []).map(csvEscape).join(',')).join('\n');
 }
 
+// Large tabs (Walker PPL mirror is ~20k rows) used to convert in one sync pass
+// and stall /login on the 0.5 vCPU instance. Yield every couple thousand rows.
+async function valuesToCsvAsync(values) {
+  const rows = values || [];
+  if (rows.length < 2500) return valuesToCsv(rows);
+  const parts = [];
+  for (let i = 0; i < rows.length; i++) {
+    parts.push((rows[i] || []).map(csvEscape).join(','));
+    if (i > 0 && i % 2000 === 0) await new Promise((resolve) => setImmediate(resolve));
+  }
+  return parts.join('\n');
+}
+
 function htmlviewFromSheets(sheets) {
   return (sheets || []).map((sheet) => {
     const name = String(sheet.title || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -310,9 +323,10 @@ function flushDoc(docId) {
         }
         valuesByTitle = await batchGetValues(docId, titles);
       }
-      items.forEach((item, i) => {
-        item.resolve(valuesToCsv(valuesByTitle.get(titleByItem[i]) || []));
-      });
+      for (let i = 0; i < items.length; i++) {
+        const csv = await valuesToCsvAsync(valuesByTitle.get(titleByItem[i]) || []);
+        items[i].resolve(csv);
+      }
     } catch (err) {
       items.forEach((item) => item.reject(err));
     } finally {
@@ -382,6 +396,7 @@ module.exports = {
   oauthConfigured,
   parseSheetUrl,
   valuesToCsv,
+  valuesToCsvAsync,
   htmlviewFromSheets,
   readSheetUrl,
   readColumnColors,

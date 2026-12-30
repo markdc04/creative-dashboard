@@ -166,21 +166,47 @@ function fetchPublicText(url, redirects = 5, extraHeaders = {}) {
   return run();
 }
 
+function sheetBackoffKey(url) {
+  const sheetsRead = require('./sheets-read');
+  const spec = sheetsRead.parseSheetUrl(url);
+  return spec ? spec.docId : null;
+}
+
 // Google Sheet CSV, gviz, and htmlview URLs go through the authenticated Sheets
 // API when OAuth is configured. YouTube and every other URL stay on the public
-// fetch. Public export is only the fallback.
+// fetch. Public export is only the fallback. Permission failures back off so a
+// 403 workbook is not retried every poll; a sheet that still works publicly is
+// not backed off.
 function fetchText(url, redirects = 5, extraHeaders = {}) {
   const sheetsRead = require('./sheets-read');
+  const backoff = require('./permission-backoff');
+  const key = sheetBackoffKey(url);
+  if (key && backoff.blocked(key)) {
+    const wait = Math.ceil(backoff.remainingMs(key) / 1000);
+    const prev = backoff.lastError(key);
+    const err = new Error('sheet permission backoff (' + wait + 's left)' + (prev && prev.message ? ': ' + prev.message : ''));
+    err.statusCode = (prev && prev.statusCode) || 403;
+    err.retryable = false;
+    return Promise.reject(err);
+  }
+  const succeed = (text) => {
+    if (key) backoff.noteSuccess(key);
+    return text;
+  };
+  const fail = (err) => {
+    if (key) backoff.notePermissionFailure(key, err);
+    throw err;
+  };
   if (sheetsRead.parseSheetUrl(url) && sheetsRead.oauthConfigured()) {
     return sheetsRead.readSheetUrl(url).then((text) => {
-      if (text == null) return fetchPublicText(url, redirects, extraHeaders);
-      return text;
+      if (text == null) return fetchPublicText(url, redirects, extraHeaders).then(succeed, fail);
+      return succeed(text);
     }).catch((err) => {
       console.warn(`[${new Date().toISOString()}] Sheets API read failed for ${String(url || '').replace(/[\r\n]/g, '')} (${err.message}) — trying the public export`);
-      return fetchPublicText(url, redirects, extraHeaders);
+      return fetchPublicText(url, redirects, extraHeaders).then(succeed, fail);
     });
   }
-  return fetchPublicText(url, redirects, extraHeaders);
+  return fetchPublicText(url, redirects, extraHeaders).then(succeed, fail);
 }
 
 // Minimal RFC4180-ish CSV parser (handles quoted fields with commas/newlines/escaped quotes).

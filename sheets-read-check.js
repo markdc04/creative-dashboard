@@ -196,6 +196,11 @@ assert.deepStrictEqual(tabs, [
   assert.strictEqual(sheetsRead.oauthConfigured(), false);
   assert.ok(sheetsRead.parseSheetUrl(csvUrl('1803672839', '1YkpQh4hR96iMtvd_bvtrT0fN0zCaLQNKl3pa6Tix8BA')));
 
+  const big = Array.from({ length: 2600 }, (_, i) => ['r' + i, 'v']);
+  const csv = await sheetsRead.valuesToCsvAsync(big);
+  assert.strictEqual(csv.split('\n').length, 2600);
+  assert.strictEqual(csv, sheetsRead.valuesToCsv(big));
+
   console.log('sheets-read-check ok');
 })().catch((err) => {
   console.error(err);
